@@ -44,7 +44,8 @@ export const Footer: React.FC = () => {
     { label: 'Project Archive', type: 'route', target: '/missions' },
     { label: 'CanSat 2025', type: 'route', target: '/project/cansat-2024' },
     { label: 'Crew Directory', type: 'route', target: '/team' },
-    { label: 'Engineering Blog', type: 'route', target: '/blog' }
+    { label: 'Engineering Blog', type: 'route', target: '/blog' },
+    { label: 'Member Portal', type: 'route', target: '/portal' }
   ];
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, link: typeof navLinks[0]) => {

@@ -12,6 +12,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import multer from 'multer';
 import Contact from './models/Contact.js';
 import Application from './models/Application.js';
+import MemberRole, { PORTAL_ROLES } from './models/MemberRole.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +36,9 @@ dotenv.config({ path: path.join(__dirname, '../.env') });
 const app = express();
 const PORT = process.env.PORT || 5000;
 const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'bracu-diganta';
+const ALLOWED_FIREBASE_PROJECTS = Array.from(
+  new Set([FIREBASE_PROJECT_ID, 'bracu-diganta', 'free-time-checker-49662'])
+);
 
 // Lightweight Firebase ID token verification using Google's public JWKS
 // (Replaces the heavy firebase-admin SDK to save ~100-150MB of RAM)
@@ -42,38 +46,174 @@ const GOOGLE_JWKS = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
 );
 
-const ADMIN_EMAILS = [
+const DEFAULT_SUPER_ADMINS = new Set([
   'istiak.ahmmed.bishal@g.bracu.ac.bd',
   'bracudiganta@gmail.com',
+  'istiakbishal040@gmail.com',
+]);
+
+const DEFAULT_TEAM_LEADS = new Set([
   'mountashiourtasnim@gmail.com',
   'hasna.hena.jui@g.bracu.ac.bd',
   'chironjeet.joy@bracu.ac.bd',
   'md.mountashiour.rahman@g.bracu.ac.bd',
   'tanvir.ahmed.tonmoy@g.bracu.ac.bd',
   'atib.mohammad@bracu.ac.bd',
-  'istiakbishal040@gmail.com'
-];
+]);
 
-const requireAdmin = async (req, res, next) => {
+const LOCAL_ROLES_FILE = path.join(__dirname, 'data', 'member-roles.json');
+
+const getDefaultSeedRole = (email) => {
+  const clean = (email || '').trim().toLowerCase();
+  if (DEFAULT_SUPER_ADMINS.has(clean)) return 'super_admin';
+  if (DEFAULT_TEAM_LEADS.has(clean)) return 'team_lead';
+  return 'probational_member';
+};
+
+const isAdminRole = (role) => role === 'super_admin' || role === 'team_lead';
+
+async function readLocalRolesMap() {
+  try {
+    const raw = await fs.readFile(LOCAL_ROLES_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeLocalRolesMap(entries) {
+  await fs.mkdir(path.dirname(LOCAL_ROLES_FILE), { recursive: true });
+  await fs.writeFile(LOCAL_ROLES_FILE, JSON.stringify(entries, null, 2), 'utf-8');
+}
+
+async function getMemberRoleRecord(email) {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return null;
+
+  if (mongoose.connection.readyState === 1) {
+    return MemberRole.findOne({ email: clean }).lean();
+  }
+  const local = await readLocalRolesMap();
+  return local.find((m) => m.email === clean) || null;
+}
+
+async function ensureAndResolveMember(payload) {
+  const email = (payload.email || '').trim().toLowerCase();
+  const name = payload.name || '';
+  const photoUrl = payload.picture || '';
+  const fallbackRole = getDefaultSeedRole(email);
+
+  if (mongoose.connection.readyState === 1) {
+    const existing = await MemberRole.findOne({ email });
+    if (existing) {
+      let dirty = false;
+      if (name && !existing.name) { existing.name = name; dirty = true; }
+      if (photoUrl && existing.photoUrl !== photoUrl) { existing.photoUrl = photoUrl; dirty = true; }
+      if (dirty) await existing.save();
+      return existing.toObject();
+    }
+    const created = await MemberRole.create({
+      email,
+      name,
+      photoUrl,
+      role: fallbackRole,
+      updatedBy: 'system',
+    });
+    return created.toObject();
+  }
+
+  const local = await readLocalRolesMap();
+  const idx = local.findIndex((m) => m.email === email);
+  if (idx >= 0) {
+    if (name && !local[idx].name) local[idx].name = name;
+    if (photoUrl) local[idx].photoUrl = photoUrl;
+    await writeLocalRolesMap(local);
+    return local[idx];
+  }
+
+  const entry = { email, name, photoUrl, role: fallbackRole, updatedBy: 'system', updatedAt: new Date().toISOString() };
+  local.push(entry);
+  await writeLocalRolesMap(local);
+  return entry;
+}
+
+async function listAllMembersWithRoles() {
+  const stored = mongoose.connection.readyState === 1
+    ? await MemberRole.find({}).sort({ updatedAt: -1 }).lean()
+    : await readLocalRolesMap();
+
+  const byEmail = new Map();
+  for (const item of stored) {
+    if (item?.email) byEmail.set(item.email.toLowerCase(), item);
+  }
+
+  for (const email of DEFAULT_SUPER_ADMINS) {
+    if (!byEmail.has(email)) {
+      byEmail.set(email, { email, name: '', photoUrl: '', role: 'super_admin', updatedBy: 'seed' });
+    }
+  }
+  for (const email of DEFAULT_TEAM_LEADS) {
+    if (!byEmail.has(email)) {
+      byEmail.set(email, { email, name: '', photoUrl: '', role: 'team_lead', updatedBy: 'seed' });
+    }
+  }
+
+  return Array.from(byEmail.values());
+}
+
+async function verifyFirebaseIdToken(req) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized: Missing token' });
+    const err = new Error('Unauthorized: Missing token');
+    err.status = 401;
+    throw err;
   }
   const token = authHeader.split('Bearer ')[1];
+  const { payload } = await jwtVerify(token, GOOGLE_JWKS, {
+    audience: ALLOWED_FIREBASE_PROJECTS,
+  });
+  const validIssuer = ALLOWED_FIREBASE_PROJECTS.some(
+    (projectId) => payload.iss === `https://securetoken.google.com/${projectId}`
+  );
+  if (!validIssuer || !payload.email) {
+    const err = new Error('Unauthorized: Invalid issuer or missing email');
+    err.status = 401;
+    throw err;
+  }
+  return payload;
+}
+
+const requireAuth = async (req, res, next) => {
   try {
-    const { payload } = await jwtVerify(token, GOOGLE_JWKS, {
-      issuer: `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`,
-      audience: FIREBASE_PROJECT_ID,
-    });
-    if (!payload.email || !ADMIN_EMAILS.includes(payload.email)) {
-      return res.status(403).json({ error: 'Forbidden: Admins only' });
-    }
+    const payload = await verifyFirebaseIdToken(req);
+    const email = payload.email.trim().toLowerCase();
+    const record = await getMemberRoleRecord(email);
     req.user = payload;
+    req.memberRole = record?.role || getDefaultSeedRole(email);
     next();
   } catch (error) {
     console.error('Token verification failed:', error.message);
-    return res.status(401).json({ error: 'Unauthorized: Invalid token' });
+    return res.status(error.status || 401).json({ error: error.message || 'Unauthorized: Invalid token' });
   }
+};
+
+const requireAdmin = async (req, res, next) => {
+  await requireAuth(req, res, () => {
+    if (!isAdminRole(req.memberRole)) {
+      return res.status(403).json({ error: 'Forbidden: Super Admins and Team Leads only' });
+    }
+    next();
+  });
+};
+
+const requireSuperAdmin = async (req, res, next) => {
+  await requireAuth(req, res, () => {
+    if (req.memberRole !== 'super_admin') {
+      return res.status(403).json({ error: 'Forbidden: Super Admin only' });
+    }
+    next();
+  });
 };
 
 // Middleware
@@ -608,6 +748,123 @@ app.post('/api/blogs/git-sync', requireAdmin, async (req, res) => {
   } catch (error) {
     console.error('Error syncing with Git:', error);
     res.status(500).json({ error: error.message || 'Failed to sync with Git' });
+  }
+});
+
+// ==========================================
+// PORTAL MEMBER ROLES & PERMISSIONS API
+// ==========================================
+
+// Get current authenticated user's effective role and permissions
+app.get('/api/portal/me', requireAuth, async (req, res) => {
+  try {
+    const member = await ensureAndResolveMember(req.user);
+    const role = member?.role || 'probational_member';
+    res.status(200).json({
+      success: true,
+      email: member.email,
+      name: member.name || req.user.name || '',
+      photoUrl: member.photoUrl || req.user.picture || '',
+      role,
+      isAdmin: isAdminRole(role),
+      isSuperAdmin: role === 'super_admin',
+    });
+  } catch (error) {
+    console.error('Error resolving portal member:', error);
+    res.status(500).json({ error: 'Failed to resolve portal role' });
+  }
+});
+
+// List all member role assignments (Super Admin only)
+app.get('/api/portal/members', requireSuperAdmin, async (req, res) => {
+  try {
+    const members = await listAllMembersWithRoles();
+    res.status(200).json({ success: true, members });
+  } catch (error) {
+    console.error('Error listing member roles:', error);
+    res.status(500).json({ error: 'Failed to load member roles' });
+  }
+});
+
+// Assign or update a member's role (Super Admin only)
+app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
+  try {
+    const rawEmail = req.body?.email;
+    const role = req.body?.role;
+    const name = req.body?.name;
+    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'A valid member email is required' });
+    }
+    if (!PORTAL_ROLES.includes(role)) {
+      return res.status(400).json({ error: `Invalid role. Must be one of: ${PORTAL_ROLES.join(', ')}` });
+    }
+
+    const actorEmail = (req.user.email || '').trim().toLowerCase();
+    if (email === actorEmail && role !== 'super_admin') {
+      return res.status(400).json({ error: 'You cannot demote your own Super Admin access' });
+    }
+
+    let updated;
+    if (mongoose.connection.readyState === 1) {
+      const updateDoc = {
+        role,
+        updatedBy: actorEmail,
+        updatedAt: new Date(),
+      };
+      if (typeof name === 'string' && name.trim()) {
+        updateDoc.name = name.trim();
+      }
+      updated = await MemberRole.findOneAndUpdate(
+        { email },
+        { $set: updateDoc, $setOnInsert: { email } },
+        { upsert: true, new: true }
+      ).lean();
+    } else {
+      const local = await readLocalRolesMap();
+      const idx = local.findIndex((m) => m.email === email);
+      const nextEntry = {
+        email,
+        name: typeof name === 'string' && name.trim() ? name.trim() : (local[idx]?.name || ''),
+        photoUrl: local[idx]?.photoUrl || '',
+        role,
+        updatedBy: actorEmail,
+        updatedAt: new Date().toISOString(),
+      };
+      if (idx >= 0) local[idx] = nextEntry;
+      else local.push(nextEntry);
+      await writeLocalRolesMap(local);
+      updated = nextEntry;
+    }
+
+    res.status(200).json({ success: true, member: updated });
+  } catch (error) {
+    console.error('Error updating member role:', error);
+    res.status(500).json({ error: 'Failed to update member role' });
+  }
+});
+
+// Remove a member role record (Super Admin only)
+app.delete('/api/portal/members/:email', requireSuperAdmin, async (req, res) => {
+  try {
+    const email = decodeURIComponent(req.params.email || '').trim().toLowerCase();
+    const actorEmail = (req.user.email || '').trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: 'Member email is required' });
+    if (email === actorEmail) {
+      return res.status(400).json({ error: 'You cannot remove yourself' });
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      await MemberRole.deleteOne({ email });
+    } else {
+      const local = await readLocalRolesMap();
+      await writeLocalRolesMap(local.filter((m) => m.email !== email));
+    }
+    res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('Error removing member role:', error);
+    res.status(500).json({ error: 'Failed to remove member role' });
   }
 });
 

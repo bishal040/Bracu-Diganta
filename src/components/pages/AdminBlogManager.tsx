@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import type { User } from 'firebase/auth';
 import {
   Plus,
   Upload,
@@ -94,8 +95,9 @@ function createEmptyPost(): BlogPost {
   };
 }
 
-export const AdminBlogManager: React.FC = () => {
-  const { user } = useAuth();
+export const AdminBlogManager: React.FC<{ authUser?: User | null }> = ({ authUser }) => {
+  const { user: ctxUser } = useAuth();
+  const user = authUser ?? ctxUser;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();

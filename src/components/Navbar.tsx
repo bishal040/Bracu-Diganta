@@ -246,7 +246,7 @@ export const Navbar: React.FC = () => {
                     startCanSatPreload();
                   }
                 }}
-                className={`group relative px-6 py-2.5 text-xs xl:text-[13px] font-mono font-bold transition-colors duration-300 tracking-[0.15em] uppercase rounded-full overflow-hidden ${scrolled
+                className={`group relative px-3 xl:px-4 py-2.5 text-[10px] xl:text-xs font-mono font-bold transition-colors duration-300 tracking-[0.12em] uppercase rounded-full overflow-hidden ${scrolled
                   ? active ? 'text-[#2563EB]' : 'text-gray-700 hover:text-[#2563EB]'
                   : active ? 'text-[#2563EB]' : 'text-gray-900 hover:text-[#2563EB]'
                   }`}
