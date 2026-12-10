@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { HashRouter as Router, Routes, Route } from 'react-router-dom';
+import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { SmoothScroll } from './components/SmoothScroll';
 import { Navbar } from './components/Navbar';
 import { HomePage } from './components/pages/HomePage';
@@ -8,8 +8,7 @@ import { Footer } from './components/sections/Footer';
 import { LoadingPage, TeamPage, MissionsPage, ProjectDetailPage, ComingSoonPage, NewsCansat2026Page, CareersPage, NewsTeknofest2026Page, TimelinePage, BlogPage, BlogDetailPage } from './components/pages';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { AuthProvider } from './context/AuthContext';
-import { AdminLogin } from './components/pages/AdminLogin';
-import { AdminDashboard } from './components/pages/AdminDashboard';
+import { FreeTimePage } from './features/svr/FreeTimePage';
 
 function App() {
   const [isLoading, setIsLoading] = useState(true);
@@ -42,9 +41,11 @@ function App() {
                   <Route path="/blog/:slug" element={<BlogDetailPage />} />
                   <Route path="/careers" element={<CareersPage />} />
                   <Route path="/timeline" element={<TimelinePage />} />
-                  <Route path="/admin/login" element={<AdminLogin />} />
-                  <Route path="/admin/dashboard" element={<AdminDashboard />} />
-                  <Route path="/admin/blogs" element={<AdminDashboard />} />
+                  <Route path="/portal" element={<FreeTimePage />} />
+                  <Route path="/free-time" element={<Navigate to="/portal" replace />} />
+                  <Route path="/admin/login" element={<Navigate to="/portal" replace />} />
+                  <Route path="/admin/dashboard" element={<Navigate to="/portal?tab=applications" replace />} />
+                  <Route path="/admin/blogs" element={<Navigate to="/portal?tab=blogs" replace />} />
                 </Routes>
               </main>
               <Footer />
