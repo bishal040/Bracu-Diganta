@@ -10,10 +10,13 @@ import {
   useState,
 } from 'react';
 import {
+  GoogleAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import { useSearchParams } from 'react-router-dom';
@@ -49,6 +52,33 @@ const RoleManager = lazy(() =>
 );
 
 const API_URL = import.meta.env.VITE_SVR_API_URL || 'https://svr-avh9.onrender.com/api/users';
+const digantaProvider = new GoogleAuthProvider();
+
+function getAuthOrder(): Array<{ auth: Auth; provider: GoogleAuthProvider; label: string }> {
+  const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const useDigantaFirst =
+    host.includes('bracudiganta.com') || host.endsWith('.github.io');
+
+  const digantaEntry = { auth: digantaAuth, provider: digantaProvider, label: 'bracu-diganta' };
+  const svrEntry = { auth: svrAuth, provider: svrProvider, label: 'free-time-checker' };
+  return useDigantaFirst ? [digantaEntry, svrEntry] : [svrEntry, digantaEntry];
+}
+
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code || '';
+  const msg = (err as { message?: string } | null)?.message || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Sign-in domain "${host}" is not authorized in Firebase Auth settings.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google Sign-In. Please check your connection and try again.';
+  }
+  return msg || 'Google sign-in failed. Please try again.';
+}
 
 type PortalTab = 'routine' | 'applications' | 'blogs' | 'roles';
 
@@ -464,6 +494,8 @@ export function FreeTimePage() {
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const svrUserRef = useRef<User | null>(null);
+  const digantaUserRef = useRef<User | null>(null);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
@@ -494,7 +526,8 @@ export function FreeTimePage() {
   );
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(svrAuth, (next) => {
+    const syncActiveUser = () => {
+      const next = svrUserRef.current ?? digantaUserRef.current;
       setUser(next);
       setLoggingIn(false);
       if (!next) {
@@ -515,8 +548,32 @@ export function FreeTimePage() {
         setVerifyingAccess(true);
         setAuthError('');
       }
+    };
+
+    const unsubSvr = onAuthStateChanged(svrAuth, (next) => {
+      svrUserRef.current = next;
+      syncActiveUser();
     });
-    return unsub;
+    const unsubDiganta = onAuthStateChanged(digantaAuth, (next) => {
+      digantaUserRef.current = next;
+      syncActiveUser();
+    });
+
+    getRedirectResult(digantaAuth).catch((err) => {
+      console.error('Redirect sign-in error (diganta):', err);
+      setAuthError(formatAuthError(err));
+      setLoggingIn(false);
+    });
+    getRedirectResult(svrAuth).catch((err) => {
+      console.error('Redirect sign-in error (svr):', err);
+      setAuthError(formatAuthError(err));
+      setLoggingIn(false);
+    });
+
+    return () => {
+      unsubSvr();
+      unsubDiganta();
+    };
   }, []);
 
   // Verify backend portal authorization BEFORE loading schedules or SVR data
@@ -537,10 +594,10 @@ export function FreeTimePage() {
         setAuthError(
           profile.error || 'Access denied. Only authorized BRACU Diganta members can access this portal.'
         );
-        await signOut(svrAuth).catch(() => undefined);
-        if (digantaAuth?.currentUser) {
-          await signOut(digantaAuth).catch(() => undefined);
-        }
+        await Promise.all([
+          signOut(svrAuth).catch(() => undefined),
+          signOut(digantaAuth).catch(() => undefined),
+        ]);
         return;
       }
 
@@ -848,32 +905,64 @@ export function FreeTimePage() {
   const login = useCallback(async () => {
     setLoggingIn(true);
     setAuthError('');
-    svrProvider.setCustomParameters({ prompt: 'select_account' });
-    try {
-      await signInWithPopup(svrAuth, svrProvider);
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-        try {
-          await signInWithRedirect(svrAuth, svrProvider);
-        } catch (err) {
-          console.error(err);
+    const candidates = getAuthOrder();
+
+    for (let i = 0; i < candidates.length; i++) {
+      const { auth: targetAuth, provider } = candidates[i];
+      provider.setCustomParameters({ prompt: 'select_account' });
+      try {
+        await signInWithPopup(targetAuth, provider);
+        return;
+      } catch (e) {
+        const code = (e as { code?: string }).code || '';
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
           setLoggingIn(false);
+          return;
         }
-      } else {
-        if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-          console.error(e);
+        if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+          try {
+            await signInWithRedirect(targetAuth, provider);
+            return;
+          } catch (redirectErr) {
+            const redirectCode = (redirectErr as { code?: string }).code || '';
+            const canTryNext =
+              i < candidates.length - 1 &&
+              (redirectCode === 'auth/unauthorized-domain' ||
+                redirectCode === 'auth/operation-not-allowed' ||
+                redirectCode === 'auth/invalid-api-key');
+            if (canTryNext) continue;
+            console.error(redirectErr);
+            setAuthError(formatAuthError(redirectErr));
+            setLoggingIn(false);
+            return;
+          }
         }
+
+        const shouldTryFallback =
+          i < candidates.length - 1 &&
+          (code === 'auth/unauthorized-domain' ||
+            code === 'auth/operation-not-allowed' ||
+            code === 'auth/invalid-api-key' ||
+            code === 'auth/internal-error');
+        if (shouldTryFallback) {
+          console.warn(`Primary auth failed (${code}), trying fallback auth project.`);
+          continue;
+        }
+
+        console.error(e);
+        setAuthError(formatAuthError(e));
         setLoggingIn(false);
+        return;
       }
     }
+    setLoggingIn(false);
   }, []);
 
   const handleSignOut = useCallback(async () => {
-    await signOut(svrAuth);
-    if (digantaAuth?.currentUser) {
-      await signOut(digantaAuth).catch(() => undefined);
-    }
+    await Promise.all([
+      signOut(svrAuth).catch(() => undefined),
+      signOut(digantaAuth).catch(() => undefined),
+    ]);
   }, []);
 
   const isAdmin = roleResolved && serverIsAdmin && isAdminRole(portalRole);
