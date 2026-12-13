@@ -83,28 +83,6 @@ export const ROLE_MAP: Record<PortalRole, RoleDefinition> = PORTAL_ROLE_LIST.red
   {} as Record<PortalRole, RoleDefinition>
 );
 
-const DEFAULT_SUPER_ADMINS = new Set([
-  'istiak.ahmmed.bishal@g.bracu.ac.bd',
-  'bracudiganta@gmail.com',
-  'istiakbishal040@gmail.com',
-]);
-
-const DEFAULT_TEAM_LEADS = new Set([
-  'mountashiourtasnim@gmail.com',
-  'hasna.hena.jui@g.bracu.ac.bd',
-  'chironjeet.joy@bracu.ac.bd',
-  'md.mountashiour.rahman@g.bracu.ac.bd',
-  'tanvir.ahmed.tonmoy@g.bracu.ac.bd',
-  'atib.mohammad@bracu.ac.bd',
-]);
-
-export function getSeedRoleForEmail(email?: string | null): PortalRole {
-  const clean = (email || '').trim().toLowerCase();
-  if (DEFAULT_SUPER_ADMINS.has(clean)) return 'super_admin';
-  if (DEFAULT_TEAM_LEADS.has(clean)) return 'team_lead';
-  return 'probational_member';
-}
-
 export function isAdminRole(role: PortalRole): boolean {
   return ROLE_MAP[role]?.canAccessAdmin ?? false;
 }
@@ -139,40 +117,56 @@ export interface PortalMemberRecord {
 }
 
 export async function fetchMyPortalProfile(user: User): Promise<{
+  authorized: boolean;
   role: PortalRole;
   isAdmin: boolean;
   isSuperAdmin: boolean;
   fromServer: boolean;
+  error?: string;
 }> {
-  const fallbackRole = getSeedRoleForEmail(user.email);
   try {
     const token = await user.getIdToken();
     const res = await fetch(`${getPortalApiBaseUrl()}/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as {
+    const data = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       role?: PortalRole;
       isAdmin?: boolean;
       isSuperAdmin?: boolean;
+      error?: string;
     };
-    if (data.success && data.role && ROLE_MAP[data.role]) {
+    if (!res.ok) {
       return {
-        role: data.role,
-        isAdmin: Boolean(data.isAdmin),
-        isSuperAdmin: Boolean(data.isSuperAdmin),
+        authorized: false,
+        role: 'probational_member',
+        isAdmin: false,
+        isSuperAdmin: false,
+        fromServer: true,
+        error: data.error || `Access denied (${res.status}).`,
+      };
+    }
+    if (data.success && data.role && ROLE_MAP[data.role]) {
+      const serverIsAdmin = Boolean(data.isAdmin) && isAdminRole(data.role);
+      const serverIsSuperAdmin = Boolean(data.isSuperAdmin) && isSuperAdminRole(data.role);
+      return {
+        authorized: true,
+        role: serverIsAdmin ? data.role : isAdminRole(data.role) ? 'probational_member' : data.role,
+        isAdmin: serverIsAdmin,
+        isSuperAdmin: serverIsSuperAdmin,
         fromServer: true,
       };
     }
   } catch (err) {
-    console.warn('Using fallback portal role resolution:', err);
+    console.warn('Could not verify portal profile from backend:', err);
   }
   return {
-    role: fallbackRole,
-    isAdmin: isAdminRole(fallbackRole),
-    isSuperAdmin: isSuperAdminRole(fallbackRole),
+    authorized: false,
+    role: 'probational_member',
+    isAdmin: false,
+    isSuperAdmin: false,
     fromServer: false,
+    error: 'Could not verify portal access with the server. Please try again.',
   };
 }
 

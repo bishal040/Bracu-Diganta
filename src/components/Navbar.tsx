@@ -53,6 +53,8 @@ export const Navbar: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const isHomePage = location.pathname === '/';
+  const hidePromotionalCtas =
+    location.pathname.startsWith('/portal') || location.pathname.startsWith('/admin');
 
   const [scrolled, setScrolled] = useState(!isHomePage);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -262,6 +264,7 @@ export const Navbar: React.FC = () => {
         </div>
 
         {/* 3. CTA PILLS */}
+        {!hidePromotionalCtas && (
         <div className="pointer-events-auto hidden lg:flex flex-col items-end gap-3 transition-all duration-700 opacity-100 translate-y-0">
           <div
             ref={ctaMagnetic.ref}
@@ -297,6 +300,7 @@ export const Navbar: React.FC = () => {
             Join Us
           </button>
         </div>
+        )}
 
         {/* Mobile Menu Toggle */}
         <div className={`pointer-events-auto lg:hidden flex items-center transition-all duration-500 rounded-full z-50 p-2 ${scrolled
@@ -436,7 +440,7 @@ export const Navbar: React.FC = () => {
             )
           })}
 
-          <div
+          {!hidePromotionalCtas && <div
             className={`mt-8 md:mt-12 flex flex-col gap-4 w-full transition-all duration-500 ${mobileMenuOpen ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-16'
               }`}
             style={{ transitionDelay: `${(navLinks.length + 2) * 100}ms` }}
@@ -472,7 +476,7 @@ export const Navbar: React.FC = () => {
                 Join Us
               </span>
             </button>
-          </div>
+          </div>}
         </div>
       </div>
     </>
