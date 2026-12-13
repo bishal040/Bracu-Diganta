@@ -34,7 +34,6 @@ import {
   ROLE_MAP,
   type PortalRole,
   fetchMyPortalProfile,
-  getSeedRoleForEmail,
   isAdminRole,
   isSuperAdminRole,
 } from '../portal/roles';
@@ -320,9 +319,11 @@ const Avatar = memo(function Avatar({
 const Landing = memo(function Landing({
   onLogin,
   loggingIn,
+  authError,
 }: {
   onLogin: () => void;
   loggingIn: boolean;
+  authError?: string;
 }) {
   const demo = [
     [1, 0.75, 0.5, 1, 0.25],
@@ -334,7 +335,7 @@ const Landing = memo(function Landing({
     <div className="mx-auto grid w-full max-w-5xl items-center gap-8 px-5 sm:px-6 md:grid-cols-[1.1fr_0.9fr] md:gap-12">
       <div className="order-2 grid justify-items-start gap-5 md:order-1">
         <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-xs font-semibold tracking-wide text-emerald-800">
-          BRACU Free Time Combiner
+          BRACU Diganta Member Portal
         </span>
         <h1 className="font-orbitron text-[2rem] font-bold leading-[1.1] tracking-tight text-slate-900 sm:text-5xl sm:leading-[1.06]">
           Stop asking “when are you free?”
@@ -342,6 +343,14 @@ const Landing = memo(function Landing({
         <p className="max-w-md text-base text-slate-600 sm:text-lg">
           Add your sections once. Pick who’s coming. See the slots where everyone is out of class.
         </p>
+        {authError && (
+          <div
+            role="alert"
+            className="w-full max-w-md rounded-xl border border-red-200 bg-red-50 px-4 py-3 font-mono text-xs text-red-700"
+          >
+            {authError}
+          </div>
+        )}
         <button
           disabled={loggingIn}
           className={`inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60 sm:w-auto ${focusRing}`}
@@ -428,7 +437,12 @@ const PersonRow = memo(function PersonRow({
 export function FreeTimePage() {
   const [user, setUser] = useState<User | null>(null);
   const [portalRole, setPortalRole] = useState<PortalRole>('probational_member');
+  const [serverIsAdmin, setServerIsAdmin] = useState(false);
+  const [serverIsSuperAdmin, setServerIsSuperAdmin] = useState(false);
   const [roleResolved, setRoleResolved] = useState(false);
+  const [portalAuthorized, setPortalAuthorized] = useState(false);
+  const [verifyingAccess, setVerifyingAccess] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const [loggingIn, setLoggingIn] = useState(false);
   const [schedulesData, setSchedulesData] = useState<Section[]>(() => schedulesCache || []);
@@ -485,38 +499,68 @@ export function FreeTimePage() {
       setLoggingIn(false);
       if (!next) {
         setPortalRole('probational_member');
+        setServerIsAdmin(false);
+        setServerIsSuperAdmin(false);
         setRoleResolved(false);
+        setPortalAuthorized(false);
+        setVerifyingAccess(false);
         setMyCourses([]);
         setAllUsers([]);
       } else {
-        setPortalRole(getSeedRoleForEmail(next.email));
+        setPortalRole('probational_member');
+        setServerIsAdmin(false);
+        setServerIsSuperAdmin(false);
+        setRoleResolved(false);
+        setPortalAuthorized(false);
+        setVerifyingAccess(true);
+        setAuthError('');
       }
     });
     return unsub;
   }, []);
 
-  // Resolve authoritative role & load 3.4 MB schedules catalog only when signed in
+  // Verify backend portal authorization BEFORE loading schedules or SVR data
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
 
-    fetchMyPortalProfile(user).then((profile) => {
-      if (cancelled) return;
-      setPortalRole(profile.role);
-      setRoleResolved(true);
-    });
-
-    if (schedulesCache) {
-      setSchedulesData(schedulesCache);
-    } else {
-      loadSchedulesOnce()
-        .then((list) => {
-          if (!cancelled) setSchedulesData(list);
-        })
-        .catch((e) => console.error(e));
-    }
-
     (async () => {
+      const profile = await fetchMyPortalProfile(user);
+      if (cancelled) return;
+
+      if (!profile.authorized) {
+        setPortalAuthorized(false);
+        setRoleResolved(false);
+        setServerIsAdmin(false);
+        setServerIsSuperAdmin(false);
+        setVerifyingAccess(false);
+        setAuthError(
+          profile.error || 'Access denied. Only authorized BRACU Diganta members can access this portal.'
+        );
+        await signOut(svrAuth).catch(() => undefined);
+        if (digantaAuth?.currentUser) {
+          await signOut(digantaAuth).catch(() => undefined);
+        }
+        return;
+      }
+
+      setPortalRole(profile.role);
+      setServerIsAdmin(profile.isAdmin);
+      setServerIsSuperAdmin(profile.isSuperAdmin);
+      setRoleResolved(true);
+      setPortalAuthorized(true);
+      setVerifyingAccess(false);
+
+      if (schedulesCache) {
+        setSchedulesData(schedulesCache);
+      } else {
+        loadSchedulesOnce()
+          .then((list) => {
+            if (!cancelled) setSchedulesData(list);
+          })
+          .catch((e) => console.error(e));
+      }
+
       try {
         await fetch(API_URL, {
           method: 'POST',
@@ -558,7 +602,7 @@ export function FreeTimePage() {
 
   const saveCourses = useCallback(
     async (next: Section[], previous: Section[]) => {
-      if (!user) return;
+      if (!user || !portalAuthorized) return;
       setMyCourses(next);
       try {
         const res = await fetch(API_URL, {
@@ -579,7 +623,7 @@ export function FreeTimePage() {
         flash('Could not save your courses. Check your connection and try again.');
       }
     },
-    [user, fetchAllUsers, flash]
+    [user, portalAuthorized, fetchAllUsers, flash]
   );
 
   // Build section lookup map and pre-grouped sorted course catalog ONCE per schedules load
@@ -670,7 +714,7 @@ export function FreeTimePage() {
         flash('Could not remove this person.');
       }
     },
-    [user, fetchAllUsers, flash]
+    [user, portalAuthorized, fetchAllUsers, flash]
   );
 
   const myEnrichedCourses = useMemo(
@@ -803,6 +847,8 @@ export function FreeTimePage() {
 
   const login = useCallback(async () => {
     setLoggingIn(true);
+    setAuthError('');
+    svrProvider.setCustomParameters({ prompt: 'select_account' });
     try {
       await signInWithPopup(svrAuth, svrProvider);
     } catch (e) {
@@ -830,8 +876,8 @@ export function FreeTimePage() {
     }
   }, []);
 
-  const isAdmin = isAdminRole(portalRole);
-  const isSuperAdmin = isSuperAdminRole(portalRole);
+  const isAdmin = roleResolved && serverIsAdmin && isAdminRole(portalRole);
+  const isSuperAdmin = roleResolved && serverIsSuperAdmin && isSuperAdminRole(portalRole);
   const roleInfo = ROLE_MAP[portalRole] || ROLE_MAP.probational_member;
 
   const rawTab = searchParams.get('tab');
@@ -855,10 +901,23 @@ export function FreeTimePage() {
     [setSearchParams]
   );
 
-  if (!user) {
+  if (user && verifyingAccess) {
     return (
       <div className="grid min-h-screen place-items-center bg-[#eef2f5] px-4 pb-8 pt-20 font-aeonik text-slate-900">
-        <Landing onLogin={() => void login()} loggingIn={loggingIn} />
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+          <p className="font-mono text-xs uppercase tracking-widest text-slate-600">
+            Verifying portal access…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !portalAuthorized) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#eef2f5] px-4 pb-8 pt-20 font-aeonik text-slate-900">
+        <Landing onLogin={() => void login()} loggingIn={loggingIn} authError={authError} />
       </div>
     );
   }

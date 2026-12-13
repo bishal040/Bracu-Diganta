@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { ChevronRight, Check, ChevronDown, UploadCloud, Clock, AlertCircle, X, FileText } from 'lucide-react';
+import { ChevronRight, Check, ChevronDown, UploadCloud, AlertCircle, X, FileText } from 'lucide-react';
 import { useToast } from '../ui/ToastProvider';
 
 const MAX_FILE_SIZE_MB = 2;
@@ -112,10 +112,6 @@ const DIVISION_DUTIES: Record<string, string> = {
   'Media & Marketing Division': 'Branding and identity, graphic design, social media management, photography and videography, content creation, website content management, press releases, merchandise design, event promotion, presentation design.'
 };
 
-// Recruitment deadline — change this date to control the countdown
-const RECRUITMENT_DEADLINE = new Date('2026-11-20T23:59:59+06:00');
-
-
 interface InputFieldProps {
   label: string;
   name: string;
@@ -224,163 +220,6 @@ const TextAreaField: React.FC<TextAreaFieldProps> = ({ label, name, value, onCha
   );
 };
 
-// ── Countdown Timer Hook ──
-const useCountdown = (targetDate: Date) => {
-  const [timeLeft, setTimeLeft] = useState(() => {
-    const diff = targetDate.getTime() - Date.now();
-    return diff > 0 ? diff : 0;
-  });
-
-  useEffect(() => {
-    if (timeLeft <= 0) return;
-    const interval = setInterval(() => {
-      const diff = targetDate.getTime() - Date.now();
-      setTimeLeft(diff > 0 ? diff : 0);
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [targetDate, timeLeft]);
-
-  const days = Math.floor(timeLeft / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((timeLeft / (1000 * 60 * 60)) % 24);
-  const minutes = Math.floor((timeLeft / (1000 * 60)) % 60);
-  const seconds = Math.floor((timeLeft / 1000) % 60);
-
-  return { days, hours, minutes, seconds, isExpired: timeLeft <= 0 };
-};
-
-// ── Countdown Banner Component ──
-const CountdownBanner: React.FC = () => {
-  const { days, hours, minutes, seconds, isExpired } = useCountdown(RECRUITMENT_DEADLINE);
-
-  if (isExpired) {
-    return (
-      <div className="w-full max-w-4xl mx-auto mb-12 md:mb-16">
-        <div className="relative bg-white rounded-[2rem] sm:rounded-[3rem] p-8 sm:p-10 md:p-14 border border-slate-200 shadow-[0_20px_40px_rgba(0,0,0,0.06)] overflow-hidden">
-          {/* Orbital ring decorations */}
-          <div className="absolute -top-20 -right-20 w-64 h-64 border border-slate-200/60 rounded-full pointer-events-none" />
-          <div className="absolute -bottom-16 -left-16 w-48 h-48 border border-blue-100 rounded-full pointer-events-none" />
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[120%] h-[120%] border border-dashed border-slate-100 rounded-full pointer-events-none opacity-40" />
-
-          <div className="relative z-10 text-center">
-            {/* Status indicator */}
-            <div className="flex items-center justify-center gap-2.5 mb-6">
-              <span className="w-2.5 h-2.5 bg-slate-400 rounded-full" />
-              <span className="font-mono text-xs sm:text-sm tracking-[0.4em] text-slate-400 uppercase font-bold">
-                Mission Status: Standby
-              </span>
-              <span className="w-2.5 h-2.5 bg-slate-400 rounded-full" />
-            </div>
-
-            {/* Icon */}
-            <div className="relative w-20 h-20 sm:w-24 sm:h-24 mx-auto mb-6">
-              <div className="absolute inset-0 rounded-full border-2 border-dashed border-slate-200 animate-[spin_20s_linear_infinite]" />
-              <div className="absolute inset-2 rounded-full border border-slate-100" />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-slate-50 border border-slate-200 flex items-center justify-center">
-                  <Clock size={28} className="text-slate-400" />
-                </div>
-              </div>
-            </div>
-
-            <h2 className="font-orbitron text-2xl sm:text-3xl md:text-4xl font-black text-slate-900 uppercase tracking-tight mb-3">
-              Recruitment <span className="text-transparent bg-clip-text bg-gradient-to-r from-slate-400 to-slate-500">Closed</span>
-            </h2>
-            <p className="text-sm sm:text-base text-slate-500 font-medium leading-relaxed max-w-lg mx-auto mb-8">
-              The application window for Recruitment 2026 has ended. Thank you for your interest in BRACU Diganta — stay connected for the next recruitment cycle!
-            </p>
-
-            {/* Terminal-style status */}
-            <div className="inline-block bg-slate-50 border border-slate-200 rounded-xl px-5 py-3 mb-8">
-              <div className="font-mono text-[10px] sm:text-xs text-slate-400 text-left">
-                <span className="text-blue-600">{'>'}</span> RECRUITMENT_STATUS: <span className="text-slate-600 font-semibold">CLOSED</span><br />
-                <span className="text-blue-600">{'>'}</span> NEXT_CYCLE: <span className="text-slate-600 font-semibold">TBD</span><br />
-                <span className="text-blue-600">{'>'}</span> AWAITING_NEW_MISSION...
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-              <a href="https://www.facebook.com/bracu.diganta" target="_blank" rel="noopener noreferrer" className="px-7 py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-orbitron font-bold text-sm uppercase tracking-widest rounded-xl transition-all duration-300 shadow-[0_8px_20px_rgba(37,99,235,0.25)] hover:shadow-[0_12px_30px_rgba(37,99,235,0.35)] hover:-translate-y-0.5">
-                Follow Us on Facebook
-              </a>
-              <a href="/#/" className="px-7 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-orbitron font-bold text-sm uppercase tracking-widest rounded-xl transition-all duration-300 border border-slate-200">
-                Back to Home
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const timeBlocks = [
-    { value: days, label: 'Days' },
-    { value: hours, label: 'Hours' },
-    { value: minutes, label: 'Min' },
-    { value: seconds, label: 'Sec' },
-  ];
-
-  return (
-    <div className="w-full max-w-4xl mx-auto mb-12 md:mb-16">
-      <div className="relative bg-white rounded-[2rem] sm:rounded-[3rem] p-6 sm:p-8 md:p-10 border border-slate-200 shadow-[0_20px_40px_rgba(0,0,0,0.06)] overflow-hidden">
-        {/* Orbital ring decorations */}
-        <div className="absolute -top-24 -right-24 w-72 h-72 border border-blue-100 rounded-full pointer-events-none" />
-        <div className="absolute -bottom-20 -left-20 w-56 h-56 border border-slate-100 rounded-full pointer-events-none" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[130%] h-[130%] border border-dashed border-blue-50 rounded-full pointer-events-none animate-[spin_60s_linear_infinite]" />
-
-        {/* Subtle blue glow */}
-        <div className="absolute top-0 right-1/4 w-40 h-40 bg-blue-500/5 rounded-full blur-[80px]" />
-        <div className="absolute bottom-0 left-1/3 w-32 h-32 bg-cyan-500/5 rounded-full blur-[60px]" />
-
-        <div className="relative z-10">
-          {/* Status bar */}
-          <div className="flex items-center justify-center gap-2.5 mb-5">
-            <span className="w-2 h-2 bg-blue-600 rounded-full animate-pulse" />
-            <span className="font-mono text-xs sm:text-sm md:text-base tracking-[0.3em] text-blue-600 uppercase font-bold">
-              Applications Closing In
-            </span>
-            <span className="w-2 h-2 bg-blue-600 rounded-full animate-pulse" />
-          </div>
-
-          {/* Countdown blocks */}
-          <div className="flex items-center justify-center gap-3 sm:gap-4 md:gap-5">
-            {timeBlocks.map((block, idx) => (
-              <React.Fragment key={block.label}>
-                <div className="flex flex-col items-center">
-                  <div className="relative bg-slate-50 border-2 border-slate-200 rounded-2xl sm:rounded-[1.25rem] w-16 h-16 sm:w-20 sm:h-20 md:w-[5.5rem] md:h-[5.5rem] flex items-center justify-center shadow-sm group hover:border-blue-300 hover:shadow-[0_0_20px_rgba(37,99,235,0.1)] transition-all duration-300">
-                    <span className="font-orbitron text-2xl sm:text-3xl md:text-4xl font-black text-slate-900 tabular-nums group-hover:text-blue-600 transition-colors duration-300">
-                      {String(block.value).padStart(2, '0')}
-                    </span>
-                    {/* Top reflection */}
-                    <div className="absolute top-0 left-3 right-3 h-px bg-gradient-to-r from-transparent via-blue-200/40 to-transparent" />
-                  </div>
-                  <span className="text-[8px] sm:text-[10px] font-mono tracking-[0.25em] text-slate-400 uppercase mt-2 font-bold">{block.label}</span>
-                </div>
-                {idx < timeBlocks.length - 1 && (
-                  <div className="flex flex-col gap-1.5 mb-5 sm:mb-6">
-                    <span className="w-1.5 h-1.5 bg-blue-600 rounded-full animate-pulse" />
-                    <span className="w-1.5 h-1.5 bg-blue-600 rounded-full animate-pulse" style={{ animationDelay: '0.5s' }} />
-                  </div>
-                )}
-              </React.Fragment>
-            ))}
-          </div>
-
-          {/* Deadline line */}
-          <div className="flex items-center justify-center gap-3 mt-5 sm:mt-6">
-            <div className="h-px flex-1 max-w-16 bg-gradient-to-r from-transparent to-slate-200" />
-            <p className="text-xs sm:text-sm md:text-base font-mono text-slate-400 tracking-wider">
-              DEADLINE: {RECRUITMENT_DEADLINE.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase()} • {RECRUITMENT_DEADLINE.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
-            </p>
-            <div className="h-px flex-1 max-w-16 bg-gradient-to-l from-transparent to-slate-200" />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// ── Why Join Us Section ──
-
 const LOCAL_STORAGE_KEY = 'diganta_recruitment_form_draft';
 
 const defaultFormData = {
@@ -418,7 +257,6 @@ export const CareersPage: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
   const { showToast } = useToast();
   const localStorageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { isExpired: isRecruitmentClosed } = useCountdown(RECRUITMENT_DEADLINE);
 
   const [formData, setFormData] = useState(() => {
     try {
@@ -649,16 +487,8 @@ export const CareersPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Countdown Banner */}
-        <CountdownBanner />
-
-        {isRecruitmentClosed ? (
-          /* Closed state is fully handled by CountdownBanner above */
-          null
-        ) : (
-          <>
-            {/* Application Form */}
-            <div className="w-full mb-24 max-w-5xl mx-auto">
+        {/* Application Form */}
+        <div className="w-full mb-24 max-w-5xl mx-auto">
 
               <form className="flex flex-col gap-6 sm:gap-8" onSubmit={handleSubmit} noValidate>
 
@@ -984,9 +814,7 @@ export const CareersPage: React.FC = () => {
                   {formStatus === 'error' && '✕ Transmission Failed'}
                 </button>
               </form>
-            </div>
-          </>
-        )}
+        </div>
       </div>
     </div>
   );

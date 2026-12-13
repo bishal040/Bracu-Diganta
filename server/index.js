@@ -61,16 +61,50 @@ const DEFAULT_TEAM_LEADS = new Set([
   'atib.mohammad@bracu.ac.bd',
 ]);
 
+// Authoritative backend allowlists: only these verified emails may hold admin privileges
+const ALLOWED_SUPER_ADMIN_EMAILS = new Set(DEFAULT_SUPER_ADMINS);
+const ALLOWED_ADMIN_EMAILS = new Set([
+  ...DEFAULT_SUPER_ADMINS,
+  ...DEFAULT_TEAM_LEADS,
+]);
+
 const LOCAL_ROLES_FILE = path.join(__dirname, 'data', 'member-roles.json');
 
+const normalizeEmail = (email) => (email || '').trim().toLowerCase();
+const isAllowedSuperAdminEmail = (email) => ALLOWED_SUPER_ADMIN_EMAILS.has(normalizeEmail(email));
+const isAllowedAdminEmail = (email) => ALLOWED_ADMIN_EMAILS.has(normalizeEmail(email));
+
 const getDefaultSeedRole = (email) => {
-  const clean = (email || '').trim().toLowerCase();
-  if (DEFAULT_SUPER_ADMINS.has(clean)) return 'super_admin';
+  const clean = normalizeEmail(email);
+  if (ALLOWED_SUPER_ADMIN_EMAILS.has(clean)) return 'super_admin';
   if (DEFAULT_TEAM_LEADS.has(clean)) return 'team_lead';
   return 'probational_member';
 };
 
 const isAdminRole = (role) => role === 'super_admin' || role === 'team_lead';
+
+// Enforces backend allowlist regardless of any stored DB record or client claim
+const resolveAuthorizedRole = (email, storedRole) => {
+  const clean = normalizeEmail(email);
+  const seedRole = getDefaultSeedRole(clean);
+  const candidate = PORTAL_ROLES.includes(storedRole) ? storedRole : seedRole;
+
+  if (!isAllowedAdminEmail(clean)) {
+    return isAdminRole(candidate) ? 'probational_member' : candidate;
+  }
+  if (candidate === 'super_admin' && !isAllowedSuperAdminEmail(clean)) {
+    return 'team_lead';
+  }
+  return candidate;
+};
+
+// Portal login is restricted to allowlisted admins or members explicitly approved by a Super Admin
+const isAuthorizedPortalMember = (email, record) => {
+  const clean = normalizeEmail(email);
+  if (isAllowedAdminEmail(clean)) return true;
+  if (!record || !record.updatedBy || record.updatedBy === 'system') return false;
+  return PORTAL_ROLES.includes(record.role);
+};
 
 async function readLocalRolesMap() {
   try {
@@ -99,7 +133,7 @@ async function getMemberRoleRecord(email) {
 }
 
 async function ensureAndResolveMember(payload) {
-  const email = (payload.email || '').trim().toLowerCase();
+  const email = normalizeEmail(payload.email);
   const name = payload.name || '';
   const photoUrl = payload.picture || '';
   const fallbackRole = getDefaultSeedRole(email);
@@ -107,32 +141,36 @@ async function ensureAndResolveMember(payload) {
   if (mongoose.connection.readyState === 1) {
     const existing = await MemberRole.findOne({ email });
     if (existing) {
+      if (!isAuthorizedPortalMember(email, existing)) return null;
       let dirty = false;
       if (name && !existing.name) { existing.name = name; dirty = true; }
       if (photoUrl && existing.photoUrl !== photoUrl) { existing.photoUrl = photoUrl; dirty = true; }
       if (dirty) await existing.save();
       return existing.toObject();
     }
+    if (!isAllowedAdminEmail(email)) return null;
     const created = await MemberRole.create({
       email,
       name,
       photoUrl,
       role: fallbackRole,
-      updatedBy: 'system',
+      updatedBy: 'seed',
     });
     return created.toObject();
   }
 
   const local = await readLocalRolesMap();
-  const idx = local.findIndex((m) => m.email === email);
+  const idx = local.findIndex((m) => normalizeEmail(m.email) === email);
   if (idx >= 0) {
+    if (!isAuthorizedPortalMember(email, local[idx])) return null;
     if (name && !local[idx].name) local[idx].name = name;
     if (photoUrl) local[idx].photoUrl = photoUrl;
     await writeLocalRolesMap(local);
     return local[idx];
   }
+  if (!isAllowedAdminEmail(email)) return null;
 
-  const entry = { email, name, photoUrl, role: fallbackRole, updatedBy: 'system', updatedAt: new Date().toISOString() };
+  const entry = { email, name, photoUrl, role: fallbackRole, updatedBy: 'seed', updatedAt: new Date().toISOString() };
   local.push(entry);
   await writeLocalRolesMap(local);
   return entry;
@@ -145,7 +183,15 @@ async function listAllMembersWithRoles() {
 
   const byEmail = new Map();
   for (const item of stored) {
-    if (item?.email) byEmail.set(item.email.toLowerCase(), item);
+    if (item?.email) {
+      const cleanEmail = normalizeEmail(item.email);
+      if (!isAuthorizedPortalMember(cleanEmail, item)) continue;
+      byEmail.set(cleanEmail, {
+        ...item,
+        email: cleanEmail,
+        role: resolveAuthorizedRole(cleanEmail, item.role),
+      });
+    }
   }
 
   for (const email of DEFAULT_SUPER_ADMINS) {
@@ -176,8 +222,13 @@ async function verifyFirebaseIdToken(req) {
   const validIssuer = ALLOWED_FIREBASE_PROJECTS.some(
     (projectId) => payload.iss === `https://securetoken.google.com/${projectId}`
   );
-  if (!validIssuer || !payload.email) {
+  if (!validIssuer || typeof payload.email !== 'string' || !payload.email.trim() || !payload.sub) {
     const err = new Error('Unauthorized: Invalid issuer or missing email');
+    err.status = 401;
+    throw err;
+  }
+  if (payload.email_verified !== true) {
+    const err = new Error('Unauthorized: Verified email required');
     err.status = 401;
     throw err;
   }
@@ -187,10 +238,16 @@ async function verifyFirebaseIdToken(req) {
 const requireAuth = async (req, res, next) => {
   try {
     const payload = await verifyFirebaseIdToken(req);
-    const email = payload.email.trim().toLowerCase();
+    const email = normalizeEmail(payload.email);
     const record = await getMemberRoleRecord(email);
+    if (!isAuthorizedPortalMember(email, record)) {
+      return res.status(403).json({
+        error: `Access denied for ${email}. Only authorized BRACU Diganta members can access the portal.`,
+      });
+    }
     req.user = payload;
-    req.memberRole = record?.role || getDefaultSeedRole(email);
+    req.userEmail = email;
+    req.memberRole = resolveAuthorizedRole(email, record?.role);
     next();
   } catch (error) {
     console.error('Token verification failed:', error.message);
@@ -200,8 +257,8 @@ const requireAuth = async (req, res, next) => {
 
 const requireAdmin = async (req, res, next) => {
   await requireAuth(req, res, () => {
-    if (!isAdminRole(req.memberRole)) {
-      return res.status(403).json({ error: 'Forbidden: Super Admins and Team Leads only' });
+    if (!isAllowedAdminEmail(req.userEmail) || !isAdminRole(req.memberRole)) {
+      return res.status(403).json({ error: 'Forbidden: Authorized admins only' });
     }
     next();
   });
@@ -209,7 +266,7 @@ const requireAdmin = async (req, res, next) => {
 
 const requireSuperAdmin = async (req, res, next) => {
   await requireAuth(req, res, () => {
-    if (req.memberRole !== 'super_admin') {
+    if (!isAllowedSuperAdminEmail(req.userEmail) || req.memberRole !== 'super_admin') {
       return res.status(403).json({ error: 'Forbidden: Super Admin only' });
     }
     next();
@@ -219,6 +276,7 @@ const requireSuperAdmin = async (req, res, next) => {
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
+app.use('/uploads/cvs', requireAdmin, express.static(path.join(__dirname, 'uploads/cvs')));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/blogs', express.static(path.join(__dirname, '../public/blogs')));
 
@@ -759,15 +817,23 @@ app.post('/api/blogs/git-sync', requireAdmin, async (req, res) => {
 app.get('/api/portal/me', requireAuth, async (req, res) => {
   try {
     const member = await ensureAndResolveMember(req.user);
-    const role = member?.role || 'probational_member';
+    if (!member) {
+      return res.status(403).json({
+        error: `Access denied for ${req.userEmail}. Only authorized BRACU Diganta members can access the portal.`,
+      });
+    }
+    const email = normalizeEmail(member.email || req.userEmail);
+    const role = resolveAuthorizedRole(email, member.role);
+    const canAdmin = isAllowedAdminEmail(email) && isAdminRole(role);
+    const canSuperAdmin = isAllowedSuperAdminEmail(email) && role === 'super_admin';
     res.status(200).json({
       success: true,
-      email: member.email,
+      email,
       name: member.name || req.user.name || '',
       photoUrl: member.photoUrl || req.user.picture || '',
       role,
-      isAdmin: isAdminRole(role),
-      isSuperAdmin: role === 'super_admin',
+      isAdmin: canAdmin,
+      isSuperAdmin: canSuperAdmin,
     });
   } catch (error) {
     console.error('Error resolving portal member:', error);
@@ -799,6 +865,12 @@ app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
     }
     if (!PORTAL_ROLES.includes(role)) {
       return res.status(400).json({ error: `Invalid role. Must be one of: ${PORTAL_ROLES.join(', ')}` });
+    }
+    if (role === 'super_admin' && !isAllowedSuperAdminEmail(email)) {
+      return res.status(403).json({ error: 'Only allowlisted Super Admin emails can be assigned Super Admin access' });
+    }
+    if (role === 'team_lead' && !isAllowedAdminEmail(email)) {
+      return res.status(403).json({ error: 'Only allowlisted admin emails can be assigned Team Lead access' });
     }
 
     const actorEmail = (req.user.email || '').trim().toLowerCase();
