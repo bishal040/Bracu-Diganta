@@ -4,4 +4,4 @@ Disallow: /portal
 Disallow: /admin/
 Disallow: /free-time
 
-Sitemap: https://bracudiganta.com/sitemap.xml
+Sitemap: https://www.bracudiganta.com/sitemap.xml

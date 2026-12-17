@@ -10,7 +10,7 @@ const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const BLOGS_DIR = path.join(ROOT_DIR, 'src/content/blogs');
 
-const SITE_URL = 'https://bracudiganta.com';
+const SITE_URL = 'https://www.bracudiganta.com';
 const DEFAULT_IMAGE = `${SITE_URL}/Diganta%20Logo.png`;
 const TODAY = new Date().toISOString().split('T')[0];
 
