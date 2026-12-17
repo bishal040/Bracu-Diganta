@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getBlogBySlugSync, resolveBlogImageUrl } from '../services/blogService';
 
-const SITE_URL = 'https://bracudiganta.com';
+const SITE_URL = 'https://www.bracudiganta.com';
 const DEFAULT_IMAGE = `${SITE_URL}/Diganta%20Logo.png`;
 
 interface RouteMeta {
