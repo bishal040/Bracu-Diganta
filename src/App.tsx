@@ -1,11 +1,12 @@
 import { useState, useCallback } from 'react';
-import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { SmoothScroll } from './components/SmoothScroll';
 import { Navbar } from './components/Navbar';
+import { SeoHead } from './components/SeoHead';
 import { HomePage } from './components/pages/HomePage';
 import { CansatPage } from './components/pages/CansatPage';
 import { Footer } from './components/sections/Footer';
-import { LoadingPage, TeamPage, MissionsPage, ProjectDetailPage, ComingSoonPage, NewsCansat2026Page, CareersPage, NewsTeknofest2026Page, TimelinePage, BlogPage, BlogDetailPage } from './components/pages';
+import { LoadingPage, NotFoundPage, TeamPage, MissionsPage, ProjectDetailPage, ComingSoonPage, NewsCansat2026Page, CareersPage, NewsTeknofest2026Page, TimelinePage, BlogPage, BlogDetailPage } from './components/pages';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { AuthProvider } from './context/AuthContext';
 import { FreeTimePage } from './features/svr/FreeTimePage';
@@ -21,6 +22,7 @@ function App() {
     <AuthProvider>
       <ToastProvider>
         <Router>
+        <SeoHead />
         {isLoading && <LoadingPage onComplete={handleLoadingComplete} />}
 
         <div className={`transition-opacity duration-500 ${isLoading ? 'opacity-0' : 'opacity-100'}`}>
@@ -46,6 +48,7 @@ function App() {
                   <Route path="/admin/login" element={<Navigate to="/portal" replace />} />
                   <Route path="/admin/dashboard" element={<Navigate to="/portal?tab=applications" replace />} />
                   <Route path="/admin/blogs" element={<Navigate to="/portal?tab=blogs" replace />} />
+                  <Route path="*" element={<NotFoundPage />} />
                 </Routes>
               </main>
               <Footer />

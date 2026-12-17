@@ -37,7 +37,7 @@ jobs:
         run: npm install
         
       - name: Build project
-        run: npx vite build
+        run: npx vite build && node scripts/generate-seo.mjs
         env:
           VITE_CAREERS_API_URL: https://bracu-diganta.onrender.com/api/careers
           VITE_API_URL: https://bracu-diganta.onrender.com/api/contact
