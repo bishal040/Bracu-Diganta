@@ -463,13 +463,28 @@ export const TaskManager: React.FC<TaskManagerProps> = ({ user, canManage: propC
               <label className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 Sub-team (Optional)
               </label>
-              <input
-                type="text"
+              <select
                 value={subteam}
                 onChange={(e) => setSubteam(e.target.value)}
-                placeholder="e.g., Avionics, Mechanical"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
-              />
+                className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
+              >
+                <option value="">All / General</option>
+                <optgroup label="Technical Subsystems">
+                  <option value="Embedded Systems Subsystem">Embedded Systems Subsystem</option>
+                  <option value="Communications & Data Handling Subsystem">
+                    Communications &amp; Data Handling Subsystem
+                  </option>
+                  <option value="Mechanical Subsystem">Mechanical Subsystem</option>
+                  <option value="Computational Intelligence Subsystem">
+                    Computational Intelligence Subsystem
+                  </option>
+                </optgroup>
+                <optgroup label="Operational Divisions">
+                  <option value="Operations Division">Operations Division</option>
+                  <option value="Outreach & Engagement Division">Outreach &amp; Engagement Division</option>
+                  <option value="Media & Marketing Division">Media &amp; Marketing Division</option>
+                </optgroup>
+              </select>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
