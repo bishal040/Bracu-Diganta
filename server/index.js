@@ -17,6 +17,7 @@ import MemberRole, { PORTAL_ROLES } from './models/MemberRole.js';
 import Announcement from './models/Announcement.js';
 import WeeklyMeetingConfig from './models/WeeklyMeetingConfig.js';
 import TeamTask from './models/TeamTask.js';
+import MemberDirectory from './models/MemberDirectory.js';
 import {
   DEFAULT_INTERVIEW_LOCATION,
   calculateNextInterviewDate,
@@ -222,6 +223,39 @@ async function listAllMembersWithRoles() {
   for (const email of DEFAULT_TEAM_LEADS) {
     if (!byEmail.has(email)) {
       byEmail.set(email, { email, name: '', photoUrl: '', role: 'team_lead', updatedBy: 'seed' });
+    }
+  }
+
+  // Merge approved existing members from MemberDirectory (both G-Suite & personal Gmail)
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const approvedDir = await MemberDirectory.find({ status: 'approved' }).lean();
+      for (const entry of approvedDir) {
+        const role = resolveAuthorizedRole(entry.gsuiteEmail, entry.assignedRole || 'general_member');
+        for (const rawEmail of [entry.gsuiteEmail, entry.gmail]) {
+          const clean = normalizeEmail(rawEmail);
+          if (!clean) continue;
+          if (!byEmail.has(clean)) {
+            byEmail.set(clean, {
+              email: clean,
+              name: entry.fullName || '',
+              photoUrl: '',
+              role: resolveAuthorizedRole(clean, role),
+              studentId: entry.studentId || '',
+              phoneNumber: entry.phoneNumber || '',
+              subteam: entry.subteam || '',
+              updatedBy: entry.reviewedBy || 'directory',
+            });
+          } else {
+            const existing = byEmail.get(clean);
+            if (!existing.name && entry.fullName) existing.name = entry.fullName;
+            if (!existing.studentId && entry.studentId) existing.studentId = entry.studentId;
+            if (!existing.phoneNumber && entry.phoneNumber) existing.phoneNumber = entry.phoneNumber;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Could not merge MemberDirectory into member list:', err.message);
     }
   }
 
@@ -1890,6 +1924,179 @@ app.delete('/api/portal/tasks/:id', requireAnnouncementModerator, async (req, re
   } catch (error) {
     console.error('Error deleting task:', error);
     res.status(500).json({ error: 'Failed to delete task' });
+  }
+});
+
+// ==========================================
+// EXISTING MEMBER DIRECTORY REGISTRATION API
+// ==========================================
+
+// Public endpoint: existing members submit Name, Student ID, G-Suite, Gmail, Phone
+app.post('/api/members/register', async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected. Please try again later.' });
+    }
+
+    const {
+      fullName,
+      studentId,
+      gsuiteEmail,
+      gmail,
+      phoneNumber,
+      subteam = '',
+    } = req.body || {};
+
+    const cleanName = String(fullName || '').trim();
+    const cleanStudentId = String(studentId || '').trim();
+    const cleanGsuite = normalizeEmail(gsuiteEmail);
+    const cleanGmail = normalizeEmail(gmail);
+    const cleanPhone = String(phoneNumber || '').trim();
+    const cleanSubteam = String(subteam || '').trim();
+
+    if (!cleanName || !cleanStudentId || !cleanGsuite || !cleanGmail || !cleanPhone) {
+      return res.status(400).json({
+        error: 'Name, Student ID, BRACU G-Suite, Gmail, and Phone Number are all required.',
+      });
+    }
+
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailPattern.test(cleanGsuite) || !emailPattern.test(cleanGmail)) {
+      return res.status(400).json({ error: 'Please provide valid email addresses.' });
+    }
+
+    // Upsert by gsuiteEmail or studentId so duplicate submissions update cleanly
+    const existing = await MemberDirectory.findOne({
+      $or: [{ gsuiteEmail: cleanGsuite }, { studentId: cleanStudentId }],
+    });
+
+    if (existing) {
+      existing.fullName = cleanName;
+      existing.studentId = cleanStudentId;
+      existing.gsuiteEmail = cleanGsuite;
+      existing.gmail = cleanGmail;
+      existing.phoneNumber = cleanPhone;
+      existing.subteam = cleanSubteam;
+      if (existing.status === 'rejected') {
+        existing.status = 'pending';
+      }
+      await existing.save();
+      return res.status(200).json({
+        success: true,
+        updated: true,
+        message: 'Your member details have been updated successfully!',
+      });
+    }
+
+    await MemberDirectory.create({
+      fullName: cleanName,
+      studentId: cleanStudentId,
+      gsuiteEmail: cleanGsuite,
+      gmail: cleanGmail,
+      phoneNumber: cleanPhone,
+      subteam: cleanSubteam,
+      status: 'pending',
+      assignedRole: 'general_member',
+    });
+
+    res.status(201).json({
+      success: true,
+      updated: false,
+      message: 'Your details have been submitted! An admin will verify and add you to the portal shortly.',
+    });
+  } catch (error) {
+    console.error('Error registering existing member:', error);
+    res.status(500).json({ error: 'Failed to submit member details' });
+  }
+});
+
+// Admin endpoint: list all submitted existing member details
+app.get('/api/portal/member-directory', requireAdmin, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(200).json({ success: true, entries: [] });
+    }
+    const entries = await MemberDirectory.find({}).sort({ createdAt: -1 }).lean();
+    res.status(200).json({ success: true, entries });
+  } catch (error) {
+    console.error('Error fetching member directory:', error);
+    res.status(500).json({ error: 'Failed to load member directory' });
+  }
+});
+
+// Admin endpoint: approve or reject a member directory submission & grant portal access
+app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const { status, assignedRole = 'general_member' } = req.body || {};
+    if (status !== 'approved' && status !== 'rejected' && status !== 'pending') {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+
+    const entry = await MemberDirectory.findById(req.params.id);
+    if (!entry) {
+      return res.status(404).json({ error: 'Member entry not found' });
+    }
+
+    const validRole = PORTAL_ROLES.includes(assignedRole) ? assignedRole : 'general_member';
+    // Only Super Admins can assign admin roles (super_admin / team_lead)
+    const effectiveRole =
+      (validRole === 'super_admin' || validRole === 'team_lead') && req.memberRole !== 'super_admin'
+        ? 'general_member'
+        : validRole;
+
+    entry.status = status;
+    entry.assignedRole = effectiveRole;
+    entry.reviewedBy = req.userEmail;
+    entry.reviewedAt = new Date();
+    await entry.save();
+
+    // When approved, also grant Portal login access to both G-Suite & Gmail in MemberRole
+    if (status === 'approved') {
+      for (const rawEmail of [entry.gsuiteEmail, entry.gmail]) {
+        const cleanEmail = normalizeEmail(rawEmail);
+        if (!cleanEmail) continue;
+        const safeRole = resolveAuthorizedRole(cleanEmail, effectiveRole);
+        await MemberRole.findOneAndUpdate(
+          { email: cleanEmail },
+          {
+            $set: {
+              name: entry.fullName,
+              role: safeRole,
+              updatedBy: req.userEmail,
+              updatedAt: new Date(),
+            },
+            $setOnInsert: { email: cleanEmail },
+          },
+          { upsert: true }
+        );
+      }
+    }
+
+    res.status(200).json({ success: true, entry: entry.toObject() });
+  } catch (error) {
+    console.error('Error reviewing member directory entry:', error);
+    res.status(500).json({ error: 'Failed to review member entry' });
+  }
+});
+
+// Admin endpoint: delete a member directory entry
+app.delete('/api/portal/member-directory/:id', requireAdmin, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+    const deleted = await MemberDirectory.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Member entry not found' });
+    }
+    res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('Error deleting member directory entry:', error);
+    res.status(500).json({ error: 'Failed to delete member entry' });
   }
 });
 

@@ -10,6 +10,7 @@ import { LoadingPage, NotFoundPage, TeamPage, MissionsPage, ProjectDetailPage, C
 import { ToastProvider } from './components/ui/ToastProvider';
 import { AuthProvider } from './context/AuthContext';
 import { FreeTimePage } from './features/svr/FreeTimePage';
+import { MemberRegisterPage } from './components/pages/MemberRegisterPage';
 
 function AppLayout() {
   const location = useLocation();
@@ -31,6 +32,7 @@ function AppLayout() {
           <Route path="/blog" element={<BlogPage />} />
           <Route path="/blog/:slug" element={<BlogDetailPage />} />
           <Route path="/careers" element={<CareersPage />} />
+          <Route path="/member-register" element={<MemberRegisterPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
           <Route path="/portal" element={<FreeTimePage />} />
           <Route path="/free-time" element={<Navigate to="/portal" replace />} />

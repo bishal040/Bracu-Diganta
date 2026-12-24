@@ -97,6 +97,11 @@ const PRIVATE_SPA_ROUTES = [
     description: 'Authorized member portal for BRACU Diganta.',
   },
   {
+    path: '/member-register',
+    title: 'Existing Member Registration | BRACU Diganta',
+    description: 'Existing BRACU Diganta member directory and portal registration form.',
+  },
+  {
     path: '/free-time',
     title: 'Member Portal | BRACU Diganta',
     description: 'Authorized member portal for BRACU Diganta.',

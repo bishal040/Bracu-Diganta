@@ -60,6 +60,9 @@ const AnnouncementManager = lazy(() =>
 const TaskManager = lazy(() =>
   import('../portal/TaskManager').then((m) => ({ default: m.TaskManager }))
 );
+const MemberDirectoryManager = lazy(() =>
+  import('../portal/MemberDirectoryManager').then((m) => ({ default: m.MemberDirectoryManager }))
+);
 
 const API_URL = import.meta.env.VITE_SVR_API_URL || 'https://svr-avh9.onrender.com/api/users';
 const digantaProvider = new GoogleAuthProvider();
@@ -90,7 +93,14 @@ function formatAuthError(err: unknown): string {
   return msg || 'Google sign-in failed. Please try again.';
 }
 
-type PortalTab = 'routine' | 'announcements' | 'tasks' | 'applications' | 'blogs' | 'roles';
+type PortalTab =
+  | 'routine'
+  | 'announcements'
+  | 'tasks'
+  | 'applications'
+  | 'directory'
+  | 'blogs'
+  | 'roles';
 
 const DAYS = [
   { id: 'SUN', short: 'Sun', full: 'Sunday' },
@@ -989,6 +999,7 @@ export function FreeTimePage() {
     if (rawTab === 'tasks') return 'tasks';
     if (!isAdmin) return 'routine';
     if (rawTab === 'applications' || rawTab === 'recruitment') return 'applications';
+    if (rawTab === 'directory' || rawTab === 'members') return 'directory';
     if (rawTab === 'blogs') return 'blogs';
     if (rawTab === 'roles' && isSuperAdmin) return 'roles';
     return 'routine';
@@ -1076,6 +1087,7 @@ export function FreeTimePage() {
     ...(isAdmin
       ? [
           { id: 'applications' as const, label: 'Recruitment', Icon: ClipboardList },
+          { id: 'directory' as const, label: 'Member Directory', Icon: Users },
           { id: 'blogs' as const, label: 'Blogs (.MD)', Icon: BookOpen },
         ]
       : []),
@@ -1098,6 +1110,10 @@ export function FreeTimePage() {
     applications: {
       title: 'Recruitment Pipeline',
       subtitle: 'Review applications, schedule interviews, and track candidate tasks.',
+    },
+    directory: {
+      title: 'Existing Member Directory',
+      subtitle: 'Collect existing member details via shareable link and approve portal & mailing access.',
     },
     blogs: {
       title: 'Blog Manager (.MD)',
@@ -1354,6 +1370,18 @@ export function FreeTimePage() {
               }
             >
               <RecruitmentManager user={user} />
+            </Suspense>
+          </div>
+        ) : activePortalTab === 'directory' && isAdmin ? (
+          <div>
+            <Suspense
+              fallback={
+                <div className="py-16 text-center font-mono text-sm text-slate-500">
+                  Loading member directory...
+                </div>
+              }
+            >
+              <MemberDirectoryManager user={user} isSuperAdmin={isSuperAdmin} />
             </Suspense>
           </div>
         ) : activePortalTab === 'blogs' && isAdmin ? (
