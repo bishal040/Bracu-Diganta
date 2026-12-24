@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
 
 const BD_TIMEZONE = 'Asia/Dhaka';
@@ -139,18 +136,13 @@ function getFromAddress(defaultName = 'BRACU Diganta Recruitment') {
 // SHARED EMAIL DESIGN
 // ============================================================================
 
-const ASSET_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'email-assets');
+const DEFAULT_EMAIL_ASSETS_BASE_URL = 'https://www.bracudiganta.com/email-assets';
 
-const IMAGES = [
-  { filename: 'diganta-logo.png', cid: 'diganta-logo' },
-  { filename: 'lasset-logo.png', cid: 'lasset-logo' },
-  { filename: 'diganta-qr.png', cid: 'diganta-qr' },
-];
-
-function getInlineImages() {
-  return IMAGES.map((img) => ({ ...img, path: path.join(ASSET_DIR, img.filename) })).filter((img) =>
-    fs.existsSync(img.path)
-  );
+function getEmailAssetUrl(filename) {
+  const base = (process.env.EMAIL_ASSETS_BASE_URL || DEFAULT_EMAIL_ASSETS_BASE_URL)
+    .trim()
+    .replace(/\/+$/, '');
+  return `${base}/${encodeURIComponent(filename)}`;
 }
 
 // Colours taken from the Diganta mission patch
@@ -226,7 +218,7 @@ function renderEmail({ title, preheader, kicker, body, signoff = 'Best regards,'
   <tr><td height="6" bgcolor="${NAVY}" style="font-size:0;line-height:0;">&nbsp;</td></tr>
   <tr><td style="padding:24px 36px 0;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-bottom:2px solid ${NAVY};"><tr>
-      <td width="84" valign="middle" style="padding-bottom:16px;"><img src="cid:diganta-logo" width="84" alt="BRACU Diganta" style="display:block;border:0;" /></td>
+      <td width="84" valign="middle" style="padding-bottom:16px;"><img src="${getEmailAssetUrl('diganta-logo.png')}" width="84" alt="BRACU Diganta" style="display:block;border:0;" /></td>
       <td valign="middle" style="padding:0 12px 16px 14px;font-size:21px;font-weight:700;color:${NAVY};">BRACU Diganta</td>
       <td valign="middle" align="right" style="padding-bottom:16px;font-size:12px;color:${MUTED};white-space:nowrap;">${formatInterviewDateBD(now)}</td>
     </tr></table>
@@ -239,11 +231,11 @@ function renderEmail({ title, preheader, kicker, body, signoff = 'Best regards,'
   </td></tr>
   <tr><td style="padding:0 36px 24px;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid ${LINE};"><tr>
-      <td width="80" valign="middle" style="padding-top:18px;"><img src="cid:lasset-logo" width="80" alt="LASSET" style="display:block;border:0;" /></td>
+      <td width="80" valign="middle" style="padding-top:18px;"><img src="${getEmailAssetUrl('lasset-logo.png')}" width="80" alt="LASSET" style="display:block;border:0;" /></td>
       <td valign="middle" style="padding:18px 14px 0;font-size:12px;line-height:1.7;color:${MUTED};">${footer}<br />
         <a href="mailto:${escapeHtml(getSenderEmail())}" style="color:${BLUE};">${escapeHtml(getSenderEmail())}</a>
       </td>
-      <td width="76" align="right" valign="middle" style="padding-top:18px;"><img src="cid:diganta-qr" width="76" alt="Diganta QR code" style="display:block;border:0;" /></td>
+      <td width="76" align="right" valign="middle" style="padding-top:18px;"><img src="${getEmailAssetUrl('diganta-qr.png')}" width="76" alt="Diganta QR code" style="display:block;border:0;" /></td>
     </tr></table>
   </td></tr>
 </table>
@@ -264,7 +256,7 @@ async function deliver(label, message) {
   const transporter = getTransporter();
   if (!transporter) return { sent: false, error: NOT_CONFIGURED };
   try {
-    await transporter.sendMail({ ...message, attachments: getInlineImages() });
+    await transporter.sendMail(message);
     return { sent: true };
   } catch (error) {
     console.error(`Failed to send ${label}:`, error);
