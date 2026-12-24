@@ -48,6 +48,10 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<MemberDirectoryEntry[]>([]);
+  const [canEdit, setCanEdit] = useState(isSuperAdmin);
+  const [canChangeRoles, setCanChangeRoles] = useState(isSuperAdmin);
+  const [canDelete, setCanDelete] = useState(isSuperAdmin);
+  const [memberSubteam, setMemberSubteam] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | DirectoryStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [roleDrafts, setRoleDrafts] = useState<Record<string, PortalRole>>({});
@@ -69,6 +73,10 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
       if (res.ok && data.success) {
         const list: MemberDirectoryEntry[] = data.entries || [];
         setEntries(list);
+        if (typeof data.canEdit === 'boolean') setCanEdit(data.canEdit);
+        if (typeof data.canChangeRoles === 'boolean') setCanChangeRoles(data.canChangeRoles);
+        if (typeof data.canDelete === 'boolean') setCanDelete(data.canDelete);
+        if (typeof data.memberSubteam === 'string') setMemberSubteam(data.memberSubteam);
         const drafts: Record<string, PortalRole> = {};
         for (const item of list) {
           drafts[item._id] = item.assignedRole || 'general_member';
@@ -159,7 +167,7 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
   };
 
   const assignableRoles = PORTAL_ROLE_LIST.filter(
-    (r) => isSuperAdmin || (r.id !== 'super_admin' && r.id !== 'team_lead')
+    (r) => canChangeRoles || r.id === 'general_member' || r.id === 'probational_member'
   );
 
   const pendingCount = entries.filter((e) => e.status === 'pending').length;
@@ -230,6 +238,7 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
           <div className="space-y-1">
             <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-blue-600">
               Existing Member Onboarding Link
+              {!isSuperAdmin && memberSubteam ? ` · ${memberSubteam}` : ''}
             </p>
             <h2 className="font-orbitron text-lg font-bold text-slate-900">
               Share Member Directory Registration Form
@@ -373,13 +382,17 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
                 <th className="pb-3 font-mono text-xs uppercase tracking-wider text-slate-400">Phone</th>
                 <th className="pb-3 font-mono text-xs uppercase tracking-wider text-slate-400">Role</th>
                 <th className="pb-3 font-mono text-xs uppercase tracking-wider text-slate-400">Status</th>
-                <th className="pb-3 text-right font-mono text-xs uppercase tracking-wider text-slate-400">
-                  Actions
-                </th>
+                {canEdit && (
+                  <th className="pb-3 text-right font-mono text-xs uppercase tracking-wider text-slate-400">
+                    Actions
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
-              {filtered.map((entry) => (
+              {filtered.map((entry) => {
+                const roleLocked = !canEdit || (!canChangeRoles && entry.status === 'approved');
+                return (
                 <tr key={entry._id} className="border-b border-slate-50 transition hover:bg-slate-50/70">
                   <td className="py-3.5 pr-3">
                     <p className="font-semibold text-slate-900">{entry.fullName}</p>
@@ -406,22 +419,28 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
                     </span>
                   </td>
                   <td className="py-3.5 pr-3">
-                    <select
-                      value={roleDrafts[entry._id] || entry.assignedRole || 'general_member'}
-                      onChange={(e) =>
-                        setRoleDrafts((prev) => ({
-                          ...prev,
-                          [entry._id]: e.target.value as PortalRole,
-                        }))
-                      }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                    >
-                      {assignableRoles.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
+                    {roleLocked ? (
+                      <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        {entry.assignedRole || 'general_member'}
+                      </span>
+                    ) : (
+                      <select
+                        value={roleDrafts[entry._id] || entry.assignedRole || 'general_member'}
+                        onChange={(e) =>
+                          setRoleDrafts((prev) => ({
+                            ...prev,
+                            [entry._id]: e.target.value as PortalRole,
+                          }))
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
+                      >
+                        {assignableRoles.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="py-3.5 pr-3">
                     <span
@@ -436,39 +455,46 @@ export const MemberDirectoryManager: React.FC<MemberDirectoryManagerProps> = ({
                       {entry.status}
                     </span>
                   </td>
-                  <td className="py-3.5 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyId === entry._id}
-                        onClick={() => void handleReview(entry, 'approved')}
-                        className="rounded-full bg-emerald-600 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        {entry.status === 'approved' ? 'Update' : 'Approve'}
-                      </button>
-                      {entry.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          disabled={busyId === entry._id}
-                          onClick={() => void handleReview(entry, 'rejected')}
-                          className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
-                        >
-                          Reject
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busyId === entry._id}
-                        onClick={() => void handleDelete(entry._id)}
-                        title="Delete entry"
-                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </td>
+                  {canEdit && (
+                    <td className="py-3.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {(entry.status !== 'approved' || canChangeRoles) && (
+                          <button
+                            type="button"
+                            disabled={busyId === entry._id}
+                            onClick={() => void handleReview(entry, 'approved')}
+                            className="rounded-full bg-emerald-600 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {entry.status === 'approved' ? 'Update' : 'Approve'}
+                          </button>
+                        )}
+                        {entry.status !== 'rejected' && (
+                          <button
+                            type="button"
+                            disabled={busyId === entry._id}
+                            onClick={() => void handleReview(entry, 'rejected')}
+                            className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            disabled={busyId === entry._id}
+                            onClick={() => void handleDelete(entry._id)}
+                            title="Delete entry"
+                            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}

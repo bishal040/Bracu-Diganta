@@ -87,6 +87,8 @@ export const TaskManager: React.FC<TaskManagerProps> = ({ user, canManage: propC
   const [tasks, setTasks] = useState<TeamTaskItem[]>([]);
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [canManage, setCanManage] = useState(propCanManage);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [memberSubteam, setMemberSubteam] = useState('');
   const [currentUserEmail, setCurrentUserEmail] = useState((user.email || '').toLowerCase());
 
   const [filterMode, setFilterMode] = useState<'all' | 'mine' | TaskStatus>('all');
@@ -117,6 +119,11 @@ export const TaskManager: React.FC<TaskManagerProps> = ({ user, canManage: propC
         setTasks(data.tasks || []);
         setMembers(data.members || []);
         if (typeof data.canManage === 'boolean') setCanManage(data.canManage);
+        if (typeof data.isSuperAdmin === 'boolean') setIsSuperAdmin(data.isSuperAdmin);
+        if (typeof data.memberSubteam === 'string') {
+          setMemberSubteam(data.memberSubteam);
+          if (!data.isSuperAdmin && data.memberSubteam) setSubteam(data.memberSubteam);
+        }
         if (data.currentUserEmail) setCurrentUserEmail(data.currentUserEmail);
       } else {
         showToast(data.error || 'Could not load tasks.', 'error');
@@ -461,30 +468,36 @@ export const TaskManager: React.FC<TaskManagerProps> = ({ user, canManage: propC
 
             <div>
               <label className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Sub-team (Optional)
+                Sub-team {!isSuperAdmin ? '(Your Team)' : '(Optional)'}
               </label>
-              <select
-                value={subteam}
-                onChange={(e) => setSubteam(e.target.value)}
-                className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
-              >
-                <option value="">All / General</option>
-                <optgroup label="Technical Subsystems">
-                  <option value="Embedded Systems Subsystem">Embedded Systems Subsystem</option>
-                  <option value="Communications & Data Handling Subsystem">
-                    Communications &amp; Data Handling Subsystem
-                  </option>
-                  <option value="Mechanical Subsystem">Mechanical Subsystem</option>
-                  <option value="Computational Intelligence Subsystem">
-                    Computational Intelligence Subsystem
-                  </option>
-                </optgroup>
-                <optgroup label="Operational Divisions">
-                  <option value="Operations Division">Operations Division</option>
-                  <option value="Outreach & Engagement Division">Outreach &amp; Engagement Division</option>
-                  <option value="Media & Marketing Division">Media &amp; Marketing Division</option>
-                </optgroup>
-              </select>
+              {isSuperAdmin ? (
+                <select
+                  value={subteam}
+                  onChange={(e) => setSubteam(e.target.value)}
+                  className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
+                >
+                  <option value="">All / General</option>
+                  <optgroup label="Technical Subsystems">
+                    <option value="Embedded Systems Subsystem">Embedded Systems Subsystem</option>
+                    <option value="Communications & Data Handling Subsystem">
+                      Communications &amp; Data Handling Subsystem
+                    </option>
+                    <option value="Mechanical Subsystem">Mechanical Subsystem</option>
+                    <option value="Computational Intelligence Subsystem">
+                      Computational Intelligence Subsystem
+                    </option>
+                  </optgroup>
+                  <optgroup label="Operational Divisions">
+                    <option value="Operations Division">Operations Division</option>
+                    <option value="Outreach & Engagement Division">Outreach &amp; Engagement Division</option>
+                    <option value="Media & Marketing Division">Media &amp; Marketing Division</option>
+                  </optgroup>
+                </select>
+              ) : (
+                <div className="flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-slate-100 px-3 text-xs font-semibold text-slate-700">
+                  {memberSubteam || 'Unassigned (ask Super Admin)'}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -575,29 +588,31 @@ export const TaskManager: React.FC<TaskManagerProps> = ({ user, canManage: propC
               })}
             </div>
 
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <input
-                type="email"
-                value={customEmailInput}
-                onChange={(e) => setCustomEmailInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddCustomEmail();
-                  }
-                }}
-                placeholder="Or add any other email address..."
-                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleAddCustomEmail}
-                disabled={!customEmailInput.trim()}
-                className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-slate-900 px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white hover:bg-blue-600 disabled:opacity-40"
-              >
-                <Plus size={12} /> Add Email
-              </button>
-            </div>
+            {isSuperAdmin && (
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="email"
+                  value={customEmailInput}
+                  onChange={(e) => setCustomEmailInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomEmail();
+                    }
+                  }}
+                  placeholder="Or add any other email address..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomEmail}
+                  disabled={!customEmailInput.trim()}
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-slate-900 px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white hover:bg-blue-600 disabled:opacity-40"
+                >
+                  <Plus size={12} /> Add Email
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">

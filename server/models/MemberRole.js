@@ -14,6 +14,7 @@ const memberRoleSchema = new mongoose.Schema({
   name: { type: String, default: '', trim: true },
   photoUrl: { type: String, default: '' },
   role: { type: String, required: true, enum: PORTAL_ROLES, default: 'probational_member' },
+  subteam: { type: String, default: '', trim: true },
   updatedBy: { type: String, default: '' },
   updatedAt: { type: Date, default: Date.now },
 });

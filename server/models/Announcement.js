@@ -12,9 +12,10 @@ const announcementSchema = new mongoose.Schema(
     pinned: { type: Boolean, default: false },
     audience: {
       type: String,
-      enum: ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni'],
+      enum: ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni', 'team'],
       default: 'all',
     },
+    subteam: { type: String, default: '', trim: true },
     authorName: { type: String, default: '' },
     authorEmail: { type: String, required: true, lowercase: true, trim: true },
     authorRole: { type: String, default: '' },

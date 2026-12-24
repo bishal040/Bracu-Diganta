@@ -148,6 +148,7 @@ type Section = {
 type Person = {
   uid: string;
   name?: string | null;
+  email?: string | null;
   photo?: string | null;
   courses?: Section[];
 };
@@ -487,6 +488,8 @@ const PersonRow = memo(function PersonRow({
 export function FreeTimePage() {
   const [user, setUser] = useState<User | null>(null);
   const [portalRole, setPortalRole] = useState<PortalRole>('probational_member');
+  const [memberSubteam, setMemberSubteam] = useState('');
+  const [teamMemberEmails, setTeamMemberEmails] = useState<string[]>([]);
   const [serverIsAdmin, setServerIsAdmin] = useState(false);
   const [serverIsSuperAdmin, setServerIsSuperAdmin] = useState(false);
   const [roleResolved, setRoleResolved] = useState(false);
@@ -624,6 +627,8 @@ export function FreeTimePage() {
       }
 
       setPortalRole(profile.role);
+      setMemberSubteam(profile.subteam || '');
+      setTeamMemberEmails(profile.teamMemberEmails || []);
       setServerIsAdmin(profile.isAdmin);
       setServerIsSuperAdmin(profile.isSuperAdmin);
       setRoleResolved(true);
@@ -831,14 +836,25 @@ export function FreeTimePage() {
     [enrichCourse, myBusy]
   );
 
-  // Sort people once so `(you)` always appears at the top, followed alphabetically
+  // Scope Routine & Free Time teammates per RBAC:
+  // Super Admin -> Full | Team Lead & Sub Team Lead -> Own + Team | Member & Probationary -> Own only
   const sortedUsers = useMemo(() => {
-    return [...allUsers].sort((a, b) => {
+    const teamEmailSet = new Set(teamMemberEmails.map((e) => e.toLowerCase()));
+    const scoped = allUsers.filter((u) => {
+      if (u.uid === user?.uid) return true;
+      if (serverIsSuperAdmin) return true;
+      if (portalRole === 'team_lead' || portalRole === 'sub_team_lead') {
+        const uEmail = (u.email || '').trim().toLowerCase();
+        return Boolean(uEmail && teamEmailSet.has(uEmail));
+      }
+      return false;
+    });
+    return scoped.sort((a, b) => {
       if (a.uid === user?.uid) return -1;
       if (b.uid === user?.uid) return 1;
       return (a.name || '').localeCompare(b.name || '');
     });
-  }, [allUsers, user?.uid]);
+  }, [allUsers, user?.uid, serverIsSuperAdmin, portalRole, teamMemberEmails]);
 
   const filteredUsers = useMemo(() => {
     const q = peopleFilter.trim().toLowerCase();
@@ -997,13 +1013,13 @@ export function FreeTimePage() {
   const activePortalTab: PortalTab = useMemo(() => {
     if (rawTab === 'announcements') return 'announcements';
     if (rawTab === 'tasks') return 'tasks';
+    if ((rawTab === 'directory' || rawTab === 'members') && canModerateAnnouncements) return 'directory';
     if (!isAdmin) return 'routine';
     if (rawTab === 'applications' || rawTab === 'recruitment') return 'applications';
-    if (rawTab === 'directory' || rawTab === 'members') return 'directory';
     if (rawTab === 'blogs') return 'blogs';
     if (rawTab === 'roles' && isSuperAdmin) return 'roles';
     return 'routine';
-  }, [rawTab, isAdmin, isSuperAdmin]);
+  }, [rawTab, isAdmin, isSuperAdmin, canModerateAnnouncements]);
 
   const setPortalTab = useCallback(
     (tab: PortalTab) => {
@@ -1084,13 +1100,11 @@ export function FreeTimePage() {
   ];
 
   const adminTabs: { id: PortalTab; label: string; Icon: typeof Calendar }[] = [
-    ...(isAdmin
-      ? [
-          { id: 'applications' as const, label: 'Recruitment', Icon: ClipboardList },
-          { id: 'directory' as const, label: 'Member Directory', Icon: Users },
-          { id: 'blogs' as const, label: 'Blogs (.MD)', Icon: BookOpen },
-        ]
+    ...(isAdmin ? [{ id: 'applications' as const, label: 'Recruitment', Icon: ClipboardList }] : []),
+    ...(canModerateAnnouncements
+      ? [{ id: 'directory' as const, label: 'Member Directory', Icon: Users }]
       : []),
+    ...(isAdmin ? [{ id: 'blogs' as const, label: 'Blogs (.MD)', Icon: BookOpen }] : []),
     ...(isSuperAdmin ? [{ id: 'roles' as const, label: 'Roles & Access', Icon: ShieldCheck }] : []),
   ];
 
@@ -1244,6 +1258,11 @@ export function FreeTimePage() {
             >
               {roleResolved ? roleInfo.shortLabel : '...'}
             </span>
+            {memberSubteam && (
+              <p className="mt-0.5 truncate font-mono text-[9px] text-slate-400" title={memberSubteam}>
+                {memberSubteam}
+              </p>
+            )}
           </div>
         </div>
 
@@ -1372,7 +1391,7 @@ export function FreeTimePage() {
               <RecruitmentManager user={user} />
             </Suspense>
           </div>
-        ) : activePortalTab === 'directory' && isAdmin ? (
+        ) : activePortalTab === 'directory' && canModerateAnnouncements ? (
           <div>
             <Suspense
               fallback={

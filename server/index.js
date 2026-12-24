@@ -90,6 +90,8 @@ const ALLOWED_ADMIN_EMAILS = new Set([
 const LOCAL_ROLES_FILE = path.join(__dirname, 'data', 'member-roles.json');
 
 const normalizeEmail = (email) => (email || '').trim().toLowerCase();
+const normalizeTeam = (team) => String(team || '').trim().toLowerCase();
+const teamsMatch = (a, b) => Boolean(normalizeTeam(a)) && normalizeTeam(a) === normalizeTeam(b);
 const isAllowedSuperAdminEmail = (email) => ALLOWED_SUPER_ADMIN_EMAILS.has(normalizeEmail(email));
 const isAllowedAdminEmail = (email) => ALLOWED_ADMIN_EMAILS.has(normalizeEmail(email));
 
@@ -289,6 +291,22 @@ async function verifyFirebaseIdToken(req) {
   return payload;
 }
 
+async function resolveMemberSubteam(email, record) {
+  const fromRole = String(record?.subteam || '').trim();
+  if (fromRole) return fromRole;
+  if (mongoose.connection.readyState === 1) {
+    const clean = normalizeEmail(email);
+    const dir = await MemberDirectory.findOne({
+      status: 'approved',
+      $or: [{ gsuiteEmail: clean }, { gmail: clean }],
+    })
+      .select('subteam')
+      .lean();
+    if (dir?.subteam) return String(dir.subteam).trim();
+  }
+  return '';
+}
+
 const requireAuth = async (req, res, next) => {
   try {
     const payload = await verifyFirebaseIdToken(req);
@@ -296,12 +314,20 @@ const requireAuth = async (req, res, next) => {
     const record = await getMemberRoleRecord(email);
     if (!isAuthorizedPortalMember(email, record)) {
       return res.status(403).json({
-        error: `Access denied for ${email}. Only authorized BRACU Diganta members can access the portal.`,
+        error: `Access denied for ${email}. Only approved BRACU Diganta members can access the portal.`,
+      });
+    }
+    const role = resolveAuthorizedRole(email, record?.role);
+    if (role === 'alumni') {
+      return res.status(403).json({
+        error: 'Alumni accounts do not have internal portal access.',
       });
     }
     req.user = payload;
     req.userEmail = email;
-    req.memberRole = resolveAuthorizedRole(email, record?.role);
+    req.memberRole = role;
+    req.isSuperAdmin = isAllowedSuperAdminEmail(email) && role === 'super_admin';
+    req.memberSubteam = await resolveMemberSubteam(email, record);
     next();
   } catch (error) {
     console.error('Token verification failed:', error.message);
@@ -336,12 +362,16 @@ const requireAnnouncementModerator = async (req, res, next) => {
   });
 };
 
-const VALID_AUDIENCES = ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni'];
+const VALID_AUDIENCES = ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni', 'team'];
 
-async function getMemberEmailsByAudience(audience = 'all') {
+async function getMemberEmailsByAudience(audience = 'all', subteam = '') {
   const members = await listAllMembersWithRoles();
   const filtered = members.filter((m) => {
     if (!m?.email) return false;
+    if (audience === 'team' || subteam) {
+      if (m.role === 'alumni') return false;
+      return subteam ? teamsMatch(m.subteam, subteam) : false;
+    }
     if (audience === 'active') return m.role !== 'alumni';
     if (audience === 'leads') return isAnnouncementModeratorRole(m.role);
     if (audience === 'general_member') return m.role === 'general_member';
@@ -364,7 +394,7 @@ function sanitizeEmailList(list) {
 }
 
 async function getWeeklyMeetingRecipients(config) {
-  const baseEmails = await getMemberEmailsByAudience(config?.audience || 'all');
+  const baseEmails = await getMemberEmailsByAudience(config?.audience || 'all', config?.subteam || '');
   const excluded = new Set(sanitizeEmailList(config?.excludedEmails || []));
   const extra = sanitizeEmailList(config?.extraEmails || []);
   const finalSet = new Set(baseEmails.filter((e) => !excluded.has(e)));
@@ -373,24 +403,33 @@ async function getWeeklyMeetingRecipients(config) {
   }
   return Array.from(finalSet);
 }
-async function getOrCreateWeeklyMeetingConfig() {
+
+async function getOrCreateWeeklyMeetingConfig(subteam = '') {
   if (mongoose.connection.readyState !== 1) return null;
-  let config = await WeeklyMeetingConfig.findOne({ key: 'weekly_meeting' });
+  const cleanTeam = String(subteam || '').trim();
+  const key = cleanTeam ? `team:${normalizeTeam(cleanTeam)}` : 'weekly_meeting';
+  let config = await WeeklyMeetingConfig.findOne({ key });
   if (!config) {
     config = await WeeklyMeetingConfig.create({
-      key: 'weekly_meeting',
+      key,
+      subteam: cleanTeam,
       enabled: true,
-      title: 'BRACU Diganta Weekly Team Meeting',
+      title: cleanTeam ? `${cleanTeam} Weekly Meeting` : 'BRACU Diganta Weekly Team Meeting',
       dayOfWeek: 4,
       timeHHMM: '17:00',
       location: DEFAULT_INTERVIEW_LOCATION,
       reminderHoursBefore: 24,
-      audience: 'all',
+      audience: cleanTeam ? 'team' : 'all',
       extraEmails: [],
       excludedEmails: [],
     });
   }
   return config;
+}
+
+function applicationMatchesTeam(app, subteam) {
+  if (!subteam) return false;
+  return teamsMatch(app.firstPreference, subteam) || teamsMatch(app.secondPreference, subteam);
 }
 
 // Middleware
@@ -532,6 +571,9 @@ app.get('/api/careers/cv/:id', requireAdmin, async (req, res) => {
     if (!application || !application.cvFile || !application.cvFile.data) {
       return res.status(404).json({ error: 'CV not found' });
     }
+    if (!req.isSuperAdmin && !applicationMatchesTeam(application, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: Application is outside your assigned sub-team' });
+    }
     
     // Set headers so the browser displays the PDF natively instead of downloading it
     res.set('Content-Type', application.cvFile.contentType);
@@ -548,11 +590,16 @@ app.get('/api/careers/cv/:id', requireAdmin, async (req, res) => {
 app.get('/api/careers/applications', requireAdmin, async (req, res) => {
   try {
     // Select all fields except cvFile.data to avoid downloading massive binary data
-    const applications = await Application.find({}).select('-cvFile.data').sort({ createdAt: -1 });
+    const allApps = await Application.find({}).select('-cvFile.data').sort({ createdAt: -1 });
+    const applications = req.isSuperAdmin
+      ? allApps
+      : allApps.filter((app) => applicationMatchesTeam(app, req.memberSubteam));
     res.status(200).json({
       success: true,
       applications,
       mailerConfigured: isMailerConfigured(),
+      teamScoped: !req.isSuperAdmin,
+      memberSubteam: req.memberSubteam || '',
     });
   } catch (error) {
     console.error('Error fetching applications:', error);
@@ -573,6 +620,9 @@ app.patch('/api/careers/applications/:id/status', requireAdmin, async (req, res)
     const existing = await Application.findById(req.params.id).select('-cvFile.data');
     if (!existing) {
       return res.status(404).json({ error: 'Application not found' });
+    }
+    if (!req.isSuperAdmin && !applicationMatchesTeam(existing, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: Application is outside your assigned sub-team' });
     }
 
     const previousStatus = existing.status || 'applied';
@@ -641,6 +691,12 @@ app.patch('/api/careers/applications/bulk-status', requireAdmin, async (req, res
     }
 
     const existingApps = await Application.find({ _id: { $in: ids } }).select('-cvFile.data');
+    if (!req.isSuperAdmin) {
+      const hasOutsideTeam = existingApps.some((a) => !applicationMatchesTeam(a, req.memberSubteam));
+      if (hasOutsideTeam) {
+        return res.status(403).json({ error: 'Forbidden: One or more applications are outside your assigned sub-team' });
+      }
+    }
     const newlyShortlistedIds = new Set(
       existingApps
         .filter((a) => (a.status || 'applied') !== 'shortlisted' && status === 'shortlisted')
@@ -722,6 +778,9 @@ app.patch('/api/careers/applications/:id/tracking', requireAdmin, async (req, re
     const existing = await Application.findById(req.params.id).select('-cvFile.data');
     if (!existing) {
       return res.status(404).json({ error: 'Application not found' });
+    }
+    if (!req.isSuperAdmin && !applicationMatchesTeam(existing, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: Application is outside your assigned sub-team' });
     }
 
     const update = {};
@@ -815,6 +874,12 @@ app.patch('/api/careers/applications/bulk-tracking', requireAdmin, async (req, r
     if (!ids || !Array.isArray(ids) || ids.length === 0) {
       return res.status(400).json({ error: 'ids must be a non-empty array' });
     }
+    if (!req.isSuperAdmin) {
+      const targets = await Application.find({ _id: { $in: ids } }).select('firstPreference secondPreference').lean();
+      if (targets.some((a) => !applicationMatchesTeam(a, req.memberSubteam))) {
+        return res.status(403).json({ error: 'Forbidden: One or more applications are outside your assigned sub-team' });
+      }
+    }
 
     const now = new Date();
     let update = null;
@@ -867,6 +932,9 @@ app.post('/api/careers/applications/:id/send-email', requireAdmin, async (req, r
     const application = await Application.findById(req.params.id).select('-cvFile.data');
     if (!application) {
       return res.status(404).json({ error: 'Application not found' });
+    }
+    if (!req.isSuperAdmin && !applicationMatchesTeam(application, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: Application is outside your assigned sub-team' });
     }
 
     // Ensure a scheduled interview date exists for older applications
@@ -1307,21 +1375,39 @@ app.get('/api/portal/me', requireAuth, async (req, res) => {
     const member = await ensureAndResolveMember(req.user);
     if (!member) {
       return res.status(403).json({
-        error: `Access denied for ${req.userEmail}. Only authorized BRACU Diganta members can access the portal.`,
+        error: `Access denied for ${req.userEmail}. Only approved BRACU Diganta members can access the portal.`,
       });
     }
     const email = normalizeEmail(member.email || req.userEmail);
     const role = resolveAuthorizedRole(email, member.role);
+    if (role === 'alumni') {
+      return res.status(403).json({
+        error: 'Alumni accounts do not have internal portal access.',
+      });
+    }
     const canAdmin = isAllowedAdminEmail(email) && isAdminRole(role);
     const canSuperAdmin = isAllowedSuperAdminEmail(email) && role === 'super_admin';
+    const subteam = await resolveMemberSubteam(email, member);
+
+    // Provide team member emails for Routine & Free Time "Own + view Team" scoping
+    let teamMemberEmails = [email];
+    if (canSuperAdmin) {
+      teamMemberEmails = []; // empty means Full access (no filter)
+    } else if ((role === 'team_lead' || role === 'sub_team_lead') && subteam) {
+      const teamEmails = await getMemberEmailsByAudience('team', subteam);
+      teamMemberEmails = Array.from(new Set([email, ...teamEmails]));
+    }
+
     res.status(200).json({
       success: true,
       email,
       name: member.name || req.user.name || '',
       photoUrl: member.photoUrl || req.user.picture || '',
       role,
+      subteam,
       isAdmin: canAdmin,
       isSuperAdmin: canSuperAdmin,
+      teamMemberEmails,
     });
   } catch (error) {
     console.error('Error resolving portal member:', error);
@@ -1346,6 +1432,7 @@ app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
     const rawEmail = req.body?.email;
     const role = req.body?.role;
     const name = req.body?.name;
+    const subteam = req.body?.subteam;
     const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
 
     if (!email || !email.includes('@')) {
@@ -1366,6 +1453,14 @@ app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
       return res.status(400).json({ error: 'You cannot demote your own Super Admin access' });
     }
 
+    // Rule: There must always be at least one Super Admin
+    const allCurrent = await listAllMembersWithRoles();
+    const currentSuperAdmins = allCurrent.filter((m) => m.role === 'super_admin');
+    const targetIsSuperAdmin = currentSuperAdmins.some((m) => normalizeEmail(m.email) === email);
+    if (targetIsSuperAdmin && role !== 'super_admin' && currentSuperAdmins.length <= 1) {
+      return res.status(400).json({ error: 'There must always be at least one Super Admin.' });
+    }
+
     let updated;
     if (mongoose.connection.readyState === 1) {
       const updateDoc = {
@@ -1375,6 +1470,9 @@ app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
       };
       if (typeof name === 'string' && name.trim()) {
         updateDoc.name = name.trim();
+      }
+      if (typeof subteam === 'string') {
+        updateDoc.subteam = subteam.trim();
       }
       updated = await MemberRole.findOneAndUpdate(
         { email },
@@ -1387,6 +1485,7 @@ app.put('/api/portal/members/role', requireSuperAdmin, async (req, res) => {
       const nextEntry = {
         email,
         name: typeof name === 'string' && name.trim() ? name.trim() : (local[idx]?.name || ''),
+        subteam: typeof subteam === 'string' ? subteam.trim() : (local[idx]?.subteam || ''),
         photoUrl: local[idx]?.photoUrl || '',
         role,
         updatedBy: actorEmail,
@@ -1415,6 +1514,16 @@ app.delete('/api/portal/members/:email', requireSuperAdmin, async (req, res) => 
       return res.status(400).json({ error: 'You cannot remove yourself' });
     }
 
+    // Rule: There must always be at least one Super Admin
+    const allCurrent = await listAllMembersWithRoles();
+    const currentSuperAdmins = allCurrent.filter((m) => m.role === 'super_admin');
+    if (
+      currentSuperAdmins.some((m) => normalizeEmail(m.email) === email) &&
+      currentSuperAdmins.length <= 1
+    ) {
+      return res.status(400).json({ error: 'There must always be at least one Super Admin.' });
+    }
+
     if (mongoose.connection.readyState === 1) {
       await MemberRole.deleteOne({ email });
     } else {
@@ -1435,13 +1544,22 @@ app.delete('/api/portal/members/:email', requireSuperAdmin, async (req, res) => 
 app.get('/api/portal/announcements', requireAuth, async (req, res) => {
   try {
     const canModerate = isAnnouncementModeratorRole(req.memberRole);
+    const canEditMeetingSchedule = req.isSuperAdmin || req.memberRole === 'team_lead';
+    const canSendMeetingReminder = canModerate;
     const allMembers = await listAllMembersWithRoles();
 
+    const scopedMembers = req.isSuperAdmin
+      ? allMembers
+      : allMembers.filter(
+          (m) => m.role !== 'alumni' && req.memberSubteam && teamsMatch(m.subteam, req.memberSubteam)
+        );
+
     const memberDirectory = canModerate
-      ? allMembers.map((m) => ({
+      ? scopedMembers.map((m) => ({
           email: normalizeEmail(m.email),
           name: m.name || '',
           role: m.role,
+          subteam: m.subteam || '',
         }))
       : [];
 
@@ -1451,17 +1569,32 @@ app.get('/api/portal/announcements', requireAuth, async (req, res) => {
         announcements: [],
         weeklyMeeting: null,
         nextMeetingAt: null,
-        memberCount: allMembers.length,
+        memberCount: scopedMembers.length,
         members: memberDirectory,
         canModerate,
+        canEditMeetingSchedule,
+        canSendMeetingReminder,
+        isSuperAdmin: req.isSuperAdmin,
+        memberSubteam: req.memberSubteam || '',
         mailerConfigured: isMailerConfigured(),
       });
     }
 
-    const [announcements, weeklyMeeting] = await Promise.all([
+    const meetingSubteam = req.isSuperAdmin ? '' : req.memberSubteam || '';
+    const [rawAnnouncements, weeklyMeeting] = await Promise.all([
       Announcement.find({}).sort({ pinned: -1, createdAt: -1 }).lean(),
-      getOrCreateWeeklyMeetingConfig(),
+      meetingSubteam
+        ? getOrCreateWeeklyMeetingConfig(meetingSubteam)
+        : getOrCreateWeeklyMeetingConfig(''),
     ]);
+
+    const announcements = req.isSuperAdmin
+      ? rawAnnouncements
+      : rawAnnouncements.filter((a) => {
+          if (a.audience === 'alumni') return false;
+          if (!a.subteam) return true;
+          return req.memberSubteam && teamsMatch(a.subteam, req.memberSubteam);
+        });
 
     const nextOccurrence = weeklyMeeting ? getNextWeeklyMeetingOccurrence(weeklyMeeting) : null;
 
@@ -1470,9 +1603,13 @@ app.get('/api/portal/announcements', requireAuth, async (req, res) => {
       announcements,
       weeklyMeeting: weeklyMeeting ? weeklyMeeting.toObject() : null,
       nextMeetingAt: nextOccurrence ? nextOccurrence.meetingDate.toISOString() : null,
-      memberCount: allMembers.length,
+      memberCount: scopedMembers.length,
       members: memberDirectory,
       canModerate,
+      canEditMeetingSchedule,
+      canSendMeetingReminder,
+      isSuperAdmin: req.isSuperAdmin,
+      memberSubteam: req.memberSubteam || '',
       mailerConfigured: isMailerConfigured(),
     });
   } catch (error) {
@@ -1487,12 +1624,19 @@ app.post('/api/portal/announcements', requireAnnouncementModerator, async (req, 
       return res.status(503).json({ error: 'Database not connected' });
     }
 
+    if (!req.isSuperAdmin && !req.memberSubteam) {
+      return res.status(403).json({
+        error: 'Your account must be assigned a sub-team by a Super Admin before posting team announcements.',
+      });
+    }
+
     const {
       title,
       content,
       category = 'announcement',
       pinned = false,
       audience = 'all',
+      subteam = '',
       sendEmail = true,
       recipients: customRecipients,
     } = req.body || {};
@@ -1503,7 +1647,12 @@ app.post('/api/portal/announcements', requireAnnouncementModerator, async (req, 
 
     const validCategories = ['announcement', 'update', 'meeting', 'urgent'];
     const cleanCategory = validCategories.includes(category) ? category : 'announcement';
-    const cleanAudience = VALID_AUDIENCES.includes(audience) ? audience : 'all';
+    const cleanSubteam = req.isSuperAdmin ? String(subteam || '').trim() : req.memberSubteam;
+    const cleanAudience = req.isSuperAdmin
+      ? VALID_AUDIENCES.includes(audience)
+        ? audience
+        : 'all'
+      : 'team';
 
     let announcement = await Announcement.create({
       title: String(title).trim(),
@@ -1511,6 +1660,7 @@ app.post('/api/portal/announcements', requireAnnouncementModerator, async (req, 
       category: cleanCategory,
       pinned: Boolean(pinned),
       audience: cleanAudience,
+      subteam: cleanSubteam,
       authorName: req.user?.name || req.userEmail,
       authorEmail: req.userEmail,
       authorRole: req.memberRole,
@@ -1518,9 +1668,15 @@ app.post('/api/portal/announcements', requireAnnouncementModerator, async (req, 
 
     let mailResult = null;
     if (sendEmail !== false) {
-      const recipients = Array.isArray(customRecipients)
+      const allowedTeamEmails = req.isSuperAdmin
+        ? null
+        : new Set(await getMemberEmailsByAudience('team', req.memberSubteam));
+      let recipients = Array.isArray(customRecipients)
         ? sanitizeEmailList(customRecipients)
-        : await getMemberEmailsByAudience(cleanAudience);
+        : await getMemberEmailsByAudience(cleanAudience, cleanSubteam);
+      if (allowedTeamEmails) {
+        recipients = recipients.filter((e) => allowedTeamEmails.has(e));
+      }
       mailResult = await sendAnnouncementEmail({ announcement, recipients, isUpdate: false });
       announcement = await Announcement.findByIdAndUpdate(
         announcement._id,
@@ -1561,6 +1717,10 @@ app.patch('/api/portal/announcements/:id', requireAnnouncementModerator, async (
       return res.status(404).json({ error: 'Announcement not found' });
     }
 
+    if (!req.isSuperAdmin && !teamsMatch(existing.subteam, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: You can only edit announcements for your own team' });
+    }
+
     const {
       title,
       content,
@@ -1577,7 +1737,7 @@ app.patch('/api/portal/announcements/:id', requireAnnouncementModerator, async (
     if (typeof content === 'string' && content.trim()) updateFields.content = content.trim();
     if (validCategories.includes(category)) updateFields.category = category;
     if (typeof pinned === 'boolean') updateFields.pinned = pinned;
-    if (VALID_AUDIENCES.includes(audience)) updateFields.audience = audience;
+    if (req.isSuperAdmin && VALID_AUDIENCES.includes(audience)) updateFields.audience = audience;
 
     let announcement = await Announcement.findByIdAndUpdate(
       req.params.id,
@@ -1587,9 +1747,15 @@ app.patch('/api/portal/announcements/:id', requireAnnouncementModerator, async (
 
     let mailResult = null;
     if (sendEmail) {
-      const recipients = Array.isArray(customRecipients)
+      const allowedTeamEmails = req.isSuperAdmin
+        ? null
+        : new Set(await getMemberEmailsByAudience('team', req.memberSubteam));
+      let recipients = Array.isArray(customRecipients)
         ? sanitizeEmailList(customRecipients)
-        : await getMemberEmailsByAudience(announcement.audience || 'all');
+        : await getMemberEmailsByAudience(announcement.audience || 'all', announcement.subteam || '');
+      if (allowedTeamEmails) {
+        recipients = recipients.filter((e) => allowedTeamEmails.has(e));
+      }
       mailResult = await sendAnnouncementEmail({ announcement, recipients, isUpdate: true });
       announcement = await Announcement.findByIdAndUpdate(
         announcement._id,
@@ -1624,10 +1790,14 @@ app.delete('/api/portal/announcements/:id', requireAnnouncementModerator, async 
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });
     }
-    const deleted = await Announcement.findByIdAndDelete(req.params.id);
-    if (!deleted) {
+    const existing = await Announcement.findById(req.params.id);
+    if (!existing) {
       return res.status(404).json({ error: 'Announcement not found' });
     }
+    if (!req.isSuperAdmin && !teamsMatch(existing.subteam, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: You can only delete announcements for your own team' });
+    }
+    await Announcement.findByIdAndDelete(req.params.id);
     res.status(200).json({ success: true });
   } catch (error) {
     console.error('Error deleting announcement:', error);
@@ -1635,10 +1805,16 @@ app.delete('/api/portal/announcements/:id', requireAnnouncementModerator, async 
   }
 });
 
-app.put('/api/portal/weekly-meeting', requireAnnouncementModerator, async (req, res) => {
+// Meeting reminder settings: Team Lead (Edit Team) and Super Admin (Full); Sub Team Lead cannot edit
+app.put('/api/portal/weekly-meeting', requireAdmin, async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });
+    }
+    if (!req.isSuperAdmin && !req.memberSubteam) {
+      return res.status(403).json({
+        error: 'Your account must be assigned a sub-team before editing team meeting settings.',
+      });
     }
 
     const {
@@ -1655,7 +1831,10 @@ app.put('/api/portal/weekly-meeting', requireAnnouncementModerator, async (req, 
       excludedEmails,
     } = req.body || {};
 
-    const update = { updatedBy: req.userEmail };
+    const targetSubteam = req.isSuperAdmin ? '' : req.memberSubteam;
+    const targetKey = targetSubteam ? `team:${normalizeTeam(targetSubteam)}` : 'weekly_meeting';
+
+    const update = { updatedBy: req.userEmail, subteam: targetSubteam };
     if (typeof enabled === 'boolean') update.enabled = enabled;
     if (typeof title === 'string' && title.trim()) update.title = title.trim();
     if (Number.isInteger(Number(dayOfWeek)) && Number(dayOfWeek) >= 0 && Number(dayOfWeek) <= 6) {
@@ -1671,13 +1850,19 @@ app.put('/api/portal/weekly-meeting', requireAnnouncementModerator, async (req, 
       const hrs = Math.max(1, Math.min(168, Math.round(Number(reminderHoursBefore))));
       update.reminderHoursBefore = hrs;
     }
-    if (VALID_AUDIENCES.includes(audience)) update.audience = audience;
-    if (Array.isArray(extraEmails)) update.extraEmails = sanitizeEmailList(extraEmails);
+    if (req.isSuperAdmin && VALID_AUDIENCES.includes(audience)) {
+      update.audience = audience;
+    } else if (!req.isSuperAdmin) {
+      update.audience = 'team';
+    }
+    if (Array.isArray(extraEmails)) {
+      update.extraEmails = req.isSuperAdmin ? sanitizeEmailList(extraEmails) : [];
+    }
     if (Array.isArray(excludedEmails)) update.excludedEmails = sanitizeEmailList(excludedEmails);
 
     const config = await WeeklyMeetingConfig.findOneAndUpdate(
-      { key: 'weekly_meeting' },
-      { $set: update, $setOnInsert: { key: 'weekly_meeting' } },
+      { key: targetKey },
+      { $set: update, $setOnInsert: { key: targetKey } },
       { upsert: true, new: true }
     );
 
@@ -1693,12 +1878,19 @@ app.put('/api/portal/weekly-meeting', requireAnnouncementModerator, async (req, 
   }
 });
 
+// Send meeting reminder now: Sub Team Lead (Send to Team), Team Lead (Team), Super Admin (Full)
 app.post('/api/portal/weekly-meeting/send-now', requireAnnouncementModerator, async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });
     }
-    const config = await getOrCreateWeeklyMeetingConfig();
+    if (!req.isSuperAdmin && !req.memberSubteam) {
+      return res.status(403).json({
+        error: 'Your account must be assigned a sub-team before sending team meeting reminders.',
+      });
+    }
+    const targetSubteam = req.isSuperAdmin ? '' : req.memberSubteam;
+    const config = await getOrCreateWeeklyMeetingConfig(targetSubteam);
     const { meetingDate, occurrenceKey } = getNextWeeklyMeetingOccurrence(config);
     const recipients = await getWeeklyMeetingRecipients(config);
     const result = await sendWeeklyMeetingReminderEmail({ config, meetingDate, recipients });
@@ -1744,11 +1936,19 @@ app.get('/api/portal/tasks', requireAuth, async (req, res) => {
   try {
     const canManage = isAnnouncementModeratorRole(req.memberRole);
     const allMembers = await listAllMembersWithRoles();
-    const memberDirectory = allMembers.map((m) => ({
-      email: normalizeEmail(m.email),
-      name: m.name || '',
-      role: m.role,
-    }));
+    const scopedMembers = req.isSuperAdmin
+      ? allMembers
+      : allMembers.filter(
+          (m) => m.role !== 'alumni' && req.memberSubteam && teamsMatch(m.subteam, req.memberSubteam)
+        );
+    const memberDirectory = canManage
+      ? scopedMembers.map((m) => ({
+          email: normalizeEmail(m.email),
+          name: m.name || '',
+          role: m.role,
+          subteam: m.subteam || '',
+        }))
+      : [];
 
     if (mongoose.connection.readyState !== 1) {
       return res.status(200).json({
@@ -1756,17 +1956,35 @@ app.get('/api/portal/tasks', requireAuth, async (req, res) => {
         tasks: [],
         members: memberDirectory,
         canManage,
+        isSuperAdmin: req.isSuperAdmin,
+        memberSubteam: req.memberSubteam || '',
         currentUserEmail: req.userEmail,
         mailerConfigured: isMailerConfigured(),
       });
     }
 
-    const tasks = await TeamTask.find({}).sort({ createdAt: -1 }).lean();
+    const allTasks = await TeamTask.find({}).sort({ createdAt: -1 }).lean();
+    const tasks = req.isSuperAdmin
+      ? allTasks
+      : canManage
+        ? allTasks.filter((t) => {
+            const assignedToMe = (t.assignedTo || []).some(
+              (a) => normalizeEmail(a.email) === req.userEmail
+            );
+            const inMyTeam = req.memberSubteam && teamsMatch(t.subteam, req.memberSubteam);
+            return assignedToMe || inMyTeam;
+          })
+        : allTasks.filter((t) =>
+            (t.assignedTo || []).some((a) => normalizeEmail(a.email) === req.userEmail)
+          );
+
     res.status(200).json({
       success: true,
       tasks,
       members: memberDirectory,
       canManage,
+      isSuperAdmin: req.isSuperAdmin,
+      memberSubteam: req.memberSubteam || '',
       currentUserEmail: req.userEmail,
       mailerConfigured: isMailerConfigured(),
     });
@@ -1780,6 +1998,12 @@ app.post('/api/portal/tasks', requireAnnouncementModerator, async (req, res) => 
   try {
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    if (!req.isSuperAdmin && !req.memberSubteam) {
+      return res.status(403).json({
+        error: 'Your account must be assigned a sub-team before creating team tasks.',
+      });
     }
 
     const {
@@ -1798,15 +2022,27 @@ app.post('/api/portal/tasks', requireAnnouncementModerator, async (req, res) => 
 
     const validPriorities = ['low', 'medium', 'high', 'urgent'];
     const cleanPriority = validPriorities.includes(priority) ? priority : 'medium';
+    const cleanSubteam = req.isSuperAdmin ? String(subteam || '').trim() : req.memberSubteam;
 
     const allMembers = await listAllMembersWithRoles();
     const nameByEmail = new Map(allMembers.map((m) => [normalizeEmail(m.email), m.name || '']));
+    const allowedTeamEmails = req.isSuperAdmin
+      ? null
+      : new Set(await getMemberEmailsByAudience('team', req.memberSubteam));
 
-    const assigneeEmails = sanitizeEmailList(
+    let assigneeEmails = sanitizeEmailList(
       Array.isArray(assignedTo)
         ? assignedTo.map((item) => (typeof item === 'string' ? item : item?.email))
         : []
     );
+    if (allowedTeamEmails) {
+      const outside = assigneeEmails.filter((e) => !allowedTeamEmails.has(e));
+      if (outside.length > 0) {
+        return res.status(403).json({
+          error: 'Forbidden: You can only assign tasks to members of your own sub-team.',
+        });
+      }
+    }
 
     const assignees = assigneeEmails.map((email) => ({
       email,
@@ -1820,7 +2056,7 @@ app.post('/api/portal/tasks', requireAnnouncementModerator, async (req, res) => 
       assignedByName: req.user?.name || req.userEmail,
       assignedByEmail: req.userEmail,
       assignedByRole: req.memberRole,
-      subteam: String(subteam || '').trim(),
+      subteam: cleanSubteam,
       priority: cleanPriority,
       status: 'todo',
       deadline: String(deadline || '').trim(),
@@ -1866,12 +2102,14 @@ app.patch('/api/portal/tasks/:id', requireAuth, async (req, res) => {
     }
 
     const canManage = isAnnouncementModeratorRole(req.memberRole);
+    const canManageThisTask =
+      req.isSuperAdmin || (canManage && req.memberSubteam && teamsMatch(existing.subteam, req.memberSubteam));
     const isAssignedToMe = (existing.assignedTo || []).some(
       (a) => normalizeEmail(a.email) === req.userEmail
     );
 
-    if (!canManage && !isAssignedToMe) {
-      return res.status(403).json({ error: 'Forbidden: Only leads or assigned members can update this task' });
+    if (!canManageThisTask && !isAssignedToMe) {
+      return res.status(403).json({ error: 'Forbidden: Only leads for this team or assigned members can update this task' });
     }
 
     const { title, description, assignedTo, subteam, priority, status, deadline } = req.body || {};
@@ -1884,10 +2122,10 @@ app.patch('/api/portal/tasks/:id', requireAuth, async (req, res) => {
       update.completedAt = status === 'completed' ? (existing.completedAt || new Date()) : null;
     }
 
-    if (canManage) {
+    if (canManageThisTask) {
       if (typeof title === 'string' && title.trim()) update.title = title.trim();
       if (typeof description === 'string') update.description = description.trim();
-      if (typeof subteam === 'string') update.subteam = subteam.trim();
+      if (req.isSuperAdmin && typeof subteam === 'string') update.subteam = subteam.trim();
       if (validPriorities.includes(priority)) update.priority = priority;
       if (typeof deadline === 'string') update.deadline = deadline.trim();
       if (Array.isArray(assignedTo)) {
@@ -1896,6 +2134,12 @@ app.patch('/api/portal/tasks/:id', requireAuth, async (req, res) => {
         const emails = sanitizeEmailList(
           assignedTo.map((item) => (typeof item === 'string' ? item : item?.email))
         );
+        if (!req.isSuperAdmin) {
+          const allowedTeamEmails = new Set(await getMemberEmailsByAudience('team', req.memberSubteam));
+          if (emails.some((e) => !allowedTeamEmails.has(e))) {
+            return res.status(403).json({ error: 'Forbidden: Assignees must belong to your sub-team.' });
+          }
+        }
         update.assignedTo = emails.map((email) => ({
           email,
           name: nameByEmail.get(email) || '',
@@ -1916,10 +2160,14 @@ app.delete('/api/portal/tasks/:id', requireAnnouncementModerator, async (req, re
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });
     }
-    const deleted = await TeamTask.findByIdAndDelete(req.params.id);
-    if (!deleted) {
+    const existing = await TeamTask.findById(req.params.id);
+    if (!existing) {
       return res.status(404).json({ error: 'Task not found' });
     }
+    if (!req.isSuperAdmin && !teamsMatch(existing.subteam, req.memberSubteam)) {
+      return res.status(403).json({ error: 'Forbidden: You can only delete tasks in your own sub-team' });
+    }
+    await TeamTask.findByIdAndDelete(req.params.id);
     res.status(200).json({ success: true });
   } catch (error) {
     console.error('Error deleting task:', error);
@@ -2020,21 +2268,43 @@ app.post('/api/members/register', async (req, res) => {
   }
 });
 
-// Admin endpoint: list all submitted existing member details
-app.get('/api/portal/member-directory', requireAdmin, async (req, res) => {
+// Member directory: Sub Team Lead (View Team), Team Lead (Edit Team), Super Admin (Full)
+app.get('/api/portal/member-directory', requireAnnouncementModerator, async (req, res) => {
   try {
+    const canEdit = req.isSuperAdmin || req.memberRole === 'team_lead';
+    const canChangeRoles = req.isSuperAdmin;
+    const canDelete = req.isSuperAdmin;
+
     if (mongoose.connection.readyState !== 1) {
-      return res.status(200).json({ success: true, entries: [] });
+      return res.status(200).json({
+        success: true,
+        entries: [],
+        canEdit,
+        canChangeRoles,
+        canDelete,
+        memberSubteam: req.memberSubteam || '',
+      });
     }
-    const entries = await MemberDirectory.find({}).sort({ createdAt: -1 }).lean();
-    res.status(200).json({ success: true, entries });
+    const allEntries = await MemberDirectory.find({}).sort({ createdAt: -1 }).lean();
+    const entries = req.isSuperAdmin
+      ? allEntries
+      : allEntries.filter((e) => req.memberSubteam && teamsMatch(e.subteam, req.memberSubteam));
+
+    res.status(200).json({
+      success: true,
+      entries,
+      canEdit,
+      canChangeRoles,
+      canDelete,
+      memberSubteam: req.memberSubteam || '',
+    });
   } catch (error) {
     console.error('Error fetching member directory:', error);
     res.status(500).json({ error: 'Failed to load member directory' });
   }
 });
 
-// Admin endpoint: approve or reject a member directory submission & grant portal access
+// Approve or reject member directory submission: Team Lead (Team, no role changes/Super Admins) & Super Admin (Full)
 app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
@@ -2051,12 +2321,27 @@ app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, r
       return res.status(404).json({ error: 'Member entry not found' });
     }
 
+    // Rule: Team Leads can't edit Super Admin accounts or members outside their team, and can't change roles
+    if (!req.isSuperAdmin) {
+      if (isAllowedSuperAdminEmail(entry.gsuiteEmail) || isAllowedSuperAdminEmail(entry.gmail)) {
+        return res.status(403).json({ error: 'Forbidden: Team Leads cannot edit Super Admin accounts.' });
+      }
+      if (!req.memberSubteam || !teamsMatch(entry.subteam, req.memberSubteam)) {
+        return res.status(403).json({ error: 'Forbidden: Member is outside your assigned sub-team.' });
+      }
+      if (entry.status === 'approved' && assignedRole && assignedRole !== entry.assignedRole) {
+        return res.status(403).json({ error: 'Forbidden: Team Leads cannot change member roles.' });
+      }
+    }
+
     const validRole = PORTAL_ROLES.includes(assignedRole) ? assignedRole : 'general_member';
-    // Only Super Admins can assign admin roles (super_admin / team_lead)
-    const effectiveRole =
-      (validRole === 'super_admin' || validRole === 'team_lead') && req.memberRole !== 'super_admin'
-        ? 'general_member'
-        : validRole;
+    const effectiveRole = req.isSuperAdmin
+      ? validRole
+      : entry.status === 'approved'
+        ? entry.assignedRole || 'general_member'
+        : validRole === 'probational_member'
+          ? 'probational_member'
+          : 'general_member';
 
     entry.status = status;
     entry.assignedRole = effectiveRole;
@@ -2064,11 +2349,12 @@ app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, r
     entry.reviewedAt = new Date();
     await entry.save();
 
-    // When approved, also grant Portal login access to both G-Suite & Gmail in MemberRole
+    // When approved, grant Portal login access (with subteam!) to both G-Suite & Gmail in MemberRole
     if (status === 'approved') {
       for (const rawEmail of [entry.gsuiteEmail, entry.gmail]) {
         const cleanEmail = normalizeEmail(rawEmail);
         if (!cleanEmail) continue;
+        if (!req.isSuperAdmin && isAllowedSuperAdminEmail(cleanEmail)) continue;
         const safeRole = resolveAuthorizedRole(cleanEmail, effectiveRole);
         await MemberRole.findOneAndUpdate(
           { email: cleanEmail },
@@ -2076,6 +2362,7 @@ app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, r
             $set: {
               name: entry.fullName,
               role: safeRole,
+              subteam: entry.subteam || '',
               updatedBy: req.userEmail,
               updatedAt: new Date(),
             },
@@ -2093,8 +2380,8 @@ app.patch('/api/portal/member-directory/:id/review', requireAdmin, async (req, r
   }
 });
 
-// Admin endpoint: delete a member directory entry
-app.delete('/api/portal/member-directory/:id', requireAdmin, async (req, res) => {
+// Delete a member directory entry (Super Admin only)
+app.delete('/api/portal/member-directory/:id', requireSuperAdmin, async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected' });

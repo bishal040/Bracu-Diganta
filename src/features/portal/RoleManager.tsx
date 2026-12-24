@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { ShieldCheck, UserPlus, Search, Trash2, RefreshCw } from 'lucide-react';
 import {
+  OFFICIAL_SUBTEAMS,
   PORTAL_ROLE_LIST,
   ROLE_MAP,
   type PortalMemberRecord,
@@ -29,6 +30,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<PortalRole>('general_member');
+  const [newSubteam, setNewSubteam] = useState('');
   const [adding, setAdding] = useState(false);
 
   const loadMembers = useCallback(async () => {
@@ -55,6 +57,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
         email: member.email,
         role: nextRole,
         name: member.name,
+        subteam: member.subteam || '',
       });
       setMembers((prev) =>
         prev.map((m) => (m.email === member.email ? { ...m, ...updated } : m))
@@ -62,6 +65,27 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
       showToast(`Updated ${member.name || member.email} to ${ROLE_MAP[nextRole].label}`, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not update role', 'error');
+    } finally {
+      setSavingEmail(null);
+    }
+  };
+
+  const handleSubteamChange = async (member: PortalMemberRecord, nextSubteam: string) => {
+    if ((member.subteam || '') === nextSubteam) return;
+    setSavingEmail(member.email);
+    try {
+      const updated = await updatePortalMemberRole(user, {
+        email: member.email,
+        role: member.role,
+        name: member.name,
+        subteam: nextSubteam,
+      });
+      setMembers((prev) =>
+        prev.map((m) => (m.email === member.email ? { ...m, ...updated } : m))
+      );
+      showToast(`Updated sub-team for ${member.name || member.email}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update sub-team', 'error');
     } finally {
       setSavingEmail(null);
     }
@@ -80,6 +104,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
         email: cleanEmail,
         role: newRole,
         name: newName.trim() || undefined,
+        subteam: newSubteam,
       });
       setMembers((prev) => {
         const exists = prev.some((m) => m.email === updated.email);
@@ -89,6 +114,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
       });
       setNewEmail('');
       setNewName('');
+      setNewSubteam('');
       showToast(`Assigned ${updated.email} as ${ROLE_MAP[newRole].label}`, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not assign role', 'error');
@@ -178,7 +204,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
       {/* Add / Pre-assign Member Role */}
       <form
         onSubmit={handleAssignNew}
-        className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-[1.2fr_1fr_1fr_auto] sm:items-end sm:p-5"
+        className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_1fr_auto] sm:items-end sm:p-5"
       >
         <div className="flex flex-col gap-1">
           <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -204,6 +230,23 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
             placeholder="Full name"
             className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
           />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Sub-team
+          </label>
+          <select
+            value={newSubteam}
+            onChange={(e) => setNewSubteam(e.target.value)}
+            className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
+          >
+            <option value="">All / Unassigned</option>
+            {OFFICIAL_SUBTEAMS.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="flex flex-col gap-1">
           <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -274,6 +317,7 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/60">
                 <th className="px-4 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-400">Member</th>
+                <th className="px-4 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-400">Sub-team</th>
                 <th className="px-4 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-400">Access Tier</th>
                 <th className="px-4 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-400">Role</th>
                 <th className="px-4 py-3 text-right font-mono text-[11px] uppercase tracking-wider text-slate-400">
@@ -312,11 +356,26 @@ export const RoleManager: React.FC<RoleManagerProps> = ({ user }) => {
                       </div>
                     </td>
                     <td className="px-4 py-3">
+                      <select
+                        value={member.subteam || ''}
+                        disabled={busy}
+                        onChange={(e) => void handleSubteamChange(member, e.target.value)}
+                        className="min-h-9 max-w-[210px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 focus:border-blue-500 focus:outline-none disabled:opacity-60"
+                      >
+                        <option value="">Unassigned</option>
+                        {OFFICIAL_SUBTEAMS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${roleInfo.badgeClass}`}
                       >
                         <ShieldCheck size={12} />
-                        {roleInfo.canAccessAdmin ? 'Admin Portal' : 'Routine Only'}
+                        {roleInfo.canAccessAdmin ? 'Admin Portal' : 'Member Portal'}
                       </span>
                     </td>
                     <td className="px-4 py-3">

@@ -350,6 +350,9 @@ export const AnnouncementManager: React.FC<AnnouncementManagerProps> = ({
   const [showMeetingRecipients, setShowMeetingRecipients] = useState(false);
   const [expandedRecipientsId, setExpandedRecipientsId] = useState<string | null>(null);
   const [canModerate, setCanModerate] = useState(propCanModerate);
+  const [canEditMeetingSchedule, setCanEditMeetingSchedule] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [memberSubteam, setMemberSubteam] = useState('');
   const [mailerConfigured, setMailerConfigured] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState<'all' | AnnouncementCategory>('all');
 
@@ -418,6 +421,11 @@ export const AnnouncementManager: React.FC<AnnouncementManagerProps> = ({
         setMemberCount(Number(data.memberCount || 0));
         if (Array.isArray(data.members)) setMembers(data.members);
         if (typeof data.canModerate === 'boolean') setCanModerate(data.canModerate);
+        if (typeof data.canEditMeetingSchedule === 'boolean') {
+          setCanEditMeetingSchedule(data.canEditMeetingSchedule);
+        }
+        if (typeof data.isSuperAdmin === 'boolean') setIsSuperAdmin(data.isSuperAdmin);
+        if (typeof data.memberSubteam === 'string') setMemberSubteam(data.memberSubteam);
         if (typeof data.mailerConfigured === 'boolean') setMailerConfigured(data.mailerConfigured);
       } else {
         showToast(data.error || 'Could not load announcements.', 'error');
@@ -811,27 +819,34 @@ export const AnnouncementManager: React.FC<AnnouncementManagerProps> = ({
 
           {canModerate && (
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingMeeting((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-slate-700 transition hover:bg-slate-50"
-              >
-                <Pencil size={13} /> {editingMeeting ? 'Close Settings' : 'Edit Schedule'}
-              </button>
+              {canEditMeetingSchedule && (
+                <button
+                  type="button"
+                  onClick={() => setEditingMeeting((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Pencil size={13} /> {editingMeeting ? 'Close Settings' : 'Edit Schedule'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={sendingReminder}
                 onClick={() => void handleSendWeeklyReminderNow()}
                 className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-white transition hover:bg-indigo-700 disabled:opacity-50"
               >
-                <Send size={13} /> {sendingReminder ? 'Sending...' : 'Send Reminder Now'}
+                <Send size={13} />{' '}
+                {sendingReminder
+                  ? 'Sending...'
+                  : isSuperAdmin
+                    ? 'Send Reminder Now'
+                    : 'Send to Team'}
               </button>
             </div>
           )}
         </div>
 
         {/* Full-width Manage Weekly Meeting Recipients Panel */}
-        {canModerate && showMeetingRecipients && (
+        {canEditMeetingSchedule && showMeetingRecipients && (
           <div className="mt-4">
             <RecipientEmailEditor
               label="Weekly Meeting Email Recipients"
@@ -875,8 +890,8 @@ export const AnnouncementManager: React.FC<AnnouncementManagerProps> = ({
           </div>
         )}
 
-        {/* Inline Weekly Meeting Settings Form (Admins & Moderators) */}
-        {canModerate && editingMeeting && (
+        {/* Inline Weekly Meeting Settings Form (Team Leads & Super Admins) */}
+        {canEditMeetingSchedule && editingMeeting && (
           <form
             onSubmit={handleSaveWeeklyMeeting}
             className="mt-5 grid grid-cols-1 gap-4 border-t border-indigo-100 pt-5 md:grid-cols-2 lg:grid-cols-3"
@@ -1135,20 +1150,26 @@ export const AnnouncementManager: React.FC<AnnouncementManagerProps> = ({
                 <label className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   Audience
                 </label>
-                <select
-                  value={audience}
-                  onChange={(e) => {
-                    setAudience(e.target.value as AnnouncementAudience);
-                    setComposerExcludedEmails([]);
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
-                >
-                  {AUDIENCE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label} ({filterMembersByAudience(members, opt.value).length})
-                    </option>
-                  ))}
-                </select>
+                {isSuperAdmin ? (
+                  <select
+                    value={audience}
+                    onChange={(e) => {
+                      setAudience(e.target.value as AnnouncementAudience);
+                      setComposerExcludedEmails([]);
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
+                  >
+                    {AUDIENCE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} ({filterMembersByAudience(members, opt.value).length})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-slate-100 px-3 text-xs font-semibold text-slate-700">
+                    {memberSubteam || 'Your Team'} ({members.length})
+                  </div>
+                )}
               </div>
             </div>
           </div>

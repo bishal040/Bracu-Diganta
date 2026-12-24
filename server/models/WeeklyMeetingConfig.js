@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const weeklyMeetingConfigSchema = new mongoose.Schema(
   {
     key: { type: String, required: true, unique: true, default: 'weekly_meeting' },
+    subteam: { type: String, default: '', trim: true },
     enabled: { type: Boolean, default: true },
     title: { type: String, default: 'BRACU Diganta Weekly Team Meeting', trim: true },
     dayOfWeek: { type: Number, min: 0, max: 6, default: 4 }, // 0=Sun .. 4=Thu .. 6=Sat
@@ -13,7 +14,7 @@ const weeklyMeetingConfigSchema = new mongoose.Schema(
     reminderHoursBefore: { type: Number, min: 1, max: 168, default: 24 },
     audience: {
       type: String,
-      enum: ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni'],
+      enum: ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni', 'team'],
       default: 'all',
     },
     extraEmails: { type: [String], default: [] },

@@ -107,11 +107,22 @@ export function getCareersApiUrl(): string {
   return import.meta.env.VITE_CAREERS_API_URL || 'http://localhost:5001/api/careers';
 }
 
+export const OFFICIAL_SUBTEAMS = [
+  'Embedded Systems Subsystem',
+  'Communications & Data Handling Subsystem',
+  'Mechanical Subsystem',
+  'Computational Intelligence Subsystem',
+  'Operations Division',
+  'Outreach & Engagement Division',
+  'Media & Marketing Division',
+] as const;
+
 export interface PortalMemberRecord {
   email: string;
   name?: string;
   photoUrl?: string;
   role: PortalRole;
+  subteam?: string;
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -119,6 +130,8 @@ export interface PortalMemberRecord {
 export async function fetchMyPortalProfile(user: User): Promise<{
   authorized: boolean;
   role: PortalRole;
+  subteam: string;
+  teamMemberEmails: string[];
   isAdmin: boolean;
   isSuperAdmin: boolean;
   fromServer: boolean;
@@ -132,6 +145,8 @@ export async function fetchMyPortalProfile(user: User): Promise<{
     const data = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       role?: PortalRole;
+      subteam?: string;
+      teamMemberEmails?: string[];
       isAdmin?: boolean;
       isSuperAdmin?: boolean;
       error?: string;
@@ -140,6 +155,8 @@ export async function fetchMyPortalProfile(user: User): Promise<{
       return {
         authorized: false,
         role: 'probational_member',
+        subteam: '',
+        teamMemberEmails: [],
         isAdmin: false,
         isSuperAdmin: false,
         fromServer: true,
@@ -152,6 +169,8 @@ export async function fetchMyPortalProfile(user: User): Promise<{
       return {
         authorized: true,
         role: serverIsAdmin ? data.role : isAdminRole(data.role) ? 'probational_member' : data.role,
+        subteam: data.subteam || '',
+        teamMemberEmails: Array.isArray(data.teamMemberEmails) ? data.teamMemberEmails : [],
         isAdmin: serverIsAdmin,
         isSuperAdmin: serverIsSuperAdmin,
         fromServer: true,
@@ -163,6 +182,8 @@ export async function fetchMyPortalProfile(user: User): Promise<{
   return {
     authorized: false,
     role: 'probational_member',
+    subteam: '',
+    teamMemberEmails: [],
     isAdmin: false,
     isSuperAdmin: false,
     fromServer: false,
@@ -184,7 +205,7 @@ export async function fetchPortalMembers(user: User): Promise<PortalMemberRecord
 
 export async function updatePortalMemberRole(
   user: User,
-  payload: { email: string; role: PortalRole; name?: string }
+  payload: { email: string; role: PortalRole; name?: string; subteam?: string }
 ): Promise<PortalMemberRecord> {
   const token = await user.getIdToken();
   const res = await fetch(`${getPortalApiBaseUrl()}/members/role`, {
