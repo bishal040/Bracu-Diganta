@@ -1932,8 +1932,18 @@ app.delete('/api/portal/tasks/:id', requireAnnouncementModerator, async (req, re
 // ==========================================
 
 // Public endpoint: existing members submit Name, Student ID, G-Suite, Gmail, Phone
+const MEMBER_REGISTER_DEADLINE_MS = new Date(
+  process.env.MEMBER_REGISTER_DEADLINE || '2026-12-27T00:05:00+06:00'
+).getTime();
+
 app.post('/api/members/register', async (req, res) => {
   try {
+    if (Number.isFinite(MEMBER_REGISTER_DEADLINE_MS) && Date.now() >= MEMBER_REGISTER_DEADLINE_MS) {
+      return res.status(403).json({
+        error: 'Member registration has closed. Please contact a BRACU Diganta admin.',
+      });
+    }
+
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: 'Database not connected. Please try again later.' });
     }

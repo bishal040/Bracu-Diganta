@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   User,
@@ -11,9 +11,24 @@ import {
   Send,
   ArrowLeft,
   ShieldCheck,
+  Clock,
+  Lock,
 } from 'lucide-react';
 import { getPortalApiBaseUrl } from '../../features/portal/roles';
 import { useToast } from '../ui/ToastProvider';
+
+// 2-day registration window (closes Dec 27, 2026 at 12:05 AM BST / Asia/Dhaka)
+const REGISTRATION_DEADLINE_ISO = '2026-12-27T00:05:00+06:00';
+const REGISTRATION_DEADLINE_MS = new Date(REGISTRATION_DEADLINE_ISO).getTime();
+
+function getRemainingTime(nowMs: number) {
+  const diff = Math.max(0, REGISTRATION_DEADLINE_MS - nowMs);
+  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+  const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+  const minutes = Math.floor((diff / (1000 * 60)) % 60);
+  const seconds = Math.floor((diff / 1000) % 60);
+  return { diff, days, hours, minutes, seconds };
+}
 
 const TECH_SUBSYSTEMS = [
   'Embedded Systems Subsystem',
@@ -47,9 +62,23 @@ export const MemberRegisterPage: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [submittedMessage, setSubmittedMessage] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const remaining = getRemainingTime(nowMs);
+  const isClosed = remaining.diff <= 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (isClosed) {
+      showToast('Member registration has closed', 'error');
+      return;
+    }
 
     if (
       !fullName.trim() ||
@@ -128,12 +157,94 @@ export const MemberRegisterPage: React.FC = () => {
           </p>
         </div>
 
+        {/* 2-Day Live Countdown Banner */}
+        <div
+          className={`mb-6 flex flex-col items-start justify-between gap-4 rounded-2xl border px-5 py-4 sm:flex-row sm:items-center ${
+            isClosed
+              ? 'border-rose-200 bg-rose-50 text-rose-900'
+              : 'border-slate-200 bg-white shadow-xs'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className={`rounded-xl p-2.5 ${
+                isClosed ? 'bg-rose-100 text-rose-600' : 'bg-blue-50 text-blue-600'
+              }`}
+            >
+              {isClosed ? <Lock size={18} /> : <Clock size={18} />}
+            </div>
+            <div>
+              <p
+                className={`font-mono text-[10px] font-bold uppercase tracking-[0.18em] ${
+                  isClosed ? 'text-rose-600' : 'text-blue-600'
+                }`}
+              >
+                {isClosed ? 'Registration Closed' : 'Form Closes In'}
+              </p>
+              <p className="text-xs text-slate-600">
+                {isClosed
+                  ? 'The 2-day member registration window has ended.'
+                  : 'Deadline: Sunday, Dec 27, 2026 · 12:05 AM (BST)'}
+              </p>
+            </div>
+          </div>
+
+          {!isClosed && (
+            <div className="flex items-center gap-2">
+              {[
+                { label: 'Days', value: remaining.days },
+                { label: 'Hrs', value: remaining.hours },
+                { label: 'Min', value: remaining.minutes },
+                { label: 'Sec', value: remaining.seconds },
+              ].map((unit) => (
+                <div
+                  key={unit.label}
+                  className="flex min-w-[54px] flex-col items-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                >
+                  <span className="font-orbitron text-base font-bold text-slate-900 sm:text-lg">
+                    {String(unit.value).padStart(2, '0')}
+                  </span>
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                    {unit.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Main Card */}
         <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-[0_24px_60px_rgba(15,23,42,0.06)]">
           <div className="h-1.5 w-full bg-gradient-to-r from-[#14213d] via-[#2b62ad] to-[#8c1c47]" />
 
           <div className="p-6 sm:p-10">
-            {submittedMessage ? (
+            {isClosed && !submittedMessage ? (
+              <div className="space-y-5 py-8 text-center">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-rose-200 bg-rose-50 text-rose-600">
+                  <Lock size={30} />
+                </div>
+                <div className="space-y-2">
+                  <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-rose-600">
+                    Submissions Closed
+                  </p>
+                  <h2 className="font-orbitron text-2xl font-bold text-slate-900">
+                    Registration Window Ended
+                  </h2>
+                  <p className="mx-auto max-w-md text-sm leading-relaxed text-slate-600">
+                    The 2-day onboarding window for existing BRACU Diganta members has closed. If you
+                    missed it, please reach out to a Team Lead or Super Admin to be added manually.
+                  </p>
+                </div>
+                <div className="pt-2">
+                  <Link
+                    to="/"
+                    className="inline-flex items-center gap-2 rounded-full bg-slate-900 px-7 py-3 font-mono text-xs font-bold uppercase tracking-[0.15em] text-white transition hover:bg-blue-600"
+                  >
+                    <ArrowLeft size={14} /> Return to Website
+                  </Link>
+                </div>
+              </div>
+            ) : submittedMessage ? (
               <div className="space-y-6 py-8 text-center">
                 <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-600">
                   <CheckCircle2 size={34} />
