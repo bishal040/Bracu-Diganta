@@ -223,6 +223,12 @@ export const RecruitmentManager: React.FC<RecruitmentManagerProps> = ({ user, on
   const [shortlistTaskInput, setShortlistTaskInput] = useState('');
   const [shortlistDeadlineInput, setShortlistDeadlineInput] = useState('');
 
+  // Quick Assign Task modal state (works for any applicant from table or drawer)
+  const [assignTaskApp, setAssignTaskApp] = useState<Application | null>(null);
+  const [assignTaskDetails, setAssignTaskDetails] = useState('');
+  const [assignTaskDeadline, setAssignTaskDeadline] = useState('');
+  const [assignTaskSendMail, setAssignTaskSendMail] = useState(true);
+
   const apiUrl = getCareersApiUrl();
 
   useEffect(() => {
@@ -383,6 +389,36 @@ export const RecruitmentManager: React.FC<RecruitmentManagerProps> = ({ user, on
       showToast('Failed to bulk update status', 'error');
     } finally {
       setStatusUpdating(null);
+    }
+  };
+
+  const openAssignTaskModal = (app: Application) => {
+    setAssignTaskApp(app);
+    setAssignTaskDetails(app.taskDetails || '');
+    setAssignTaskDeadline(app.taskDeadline || '');
+    setAssignTaskSendMail(true);
+  };
+
+  const handleConfirmAssignTask = async () => {
+    if (!assignTaskApp) return;
+    const target = assignTaskApp;
+    const shouldMail = assignTaskSendMail;
+    const details = assignTaskDetails.trim();
+    const deadline = assignTaskDeadline.trim();
+    setAssignTaskApp(null);
+
+    await updateTracking(
+      target._id,
+      {
+        taskAssigned: true,
+        taskDetails: details,
+        taskDeadline: deadline,
+      },
+      shouldMail ? undefined : 'Task assigned to candidate'
+    );
+
+    if (shouldMail) {
+      await sendApplicationEmail(target._id, 'shortlist');
     }
   };
 
@@ -1147,23 +1183,33 @@ export const RecruitmentManager: React.FC<RecruitmentManagerProps> = ({ user, on
                         <span className="font-mono text-xs text-slate-300">—</span>
                       )}
                     </td>
-                    <td className="py-3.5">
+                    <td className="py-3.5" onClick={(e) => e.stopPropagation()}>
                       {app.taskAssigned ? (
                         app.taskCompleted ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                          <button
+                            type="button"
+                            onClick={() => openAssignTaskModal(app)}
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700 transition hover:bg-emerald-100"
+                          >
                             <ClipboardCheck size={11} /> Completed
-                          </span>
+                          </button>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-violet-700">
+                          <button
+                            type="button"
+                            onClick={() => openAssignTaskModal(app)}
+                            className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-violet-700 transition hover:bg-violet-100"
+                          >
                             <ClipboardList size={11} /> Assigned
-                          </span>
+                          </button>
                         )
-                      ) : app.interviewAttended || status === 'shortlisted' ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          No Task
-                        </span>
                       ) : (
-                        <span className="font-mono text-xs text-slate-300">—</span>
+                        <button
+                          type="button"
+                          onClick={() => openAssignTaskModal(app)}
+                          className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-600 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
+                        >
+                          <ClipboardList size={11} /> Assign Task
+                        </button>
                       )}
                     </td>
                     <td className="py-3.5">
@@ -1596,131 +1642,116 @@ export const RecruitmentManager: React.FC<RecruitmentManagerProps> = ({ user, on
                 </div>
 
                 {/* Task Assignment & Completion Section */}
-                {(() => {
-                  const canManageTask =
-                    Boolean(selectedApp.interviewAttended) ||
-                    getAppStatus(selectedApp) === 'shortlisted' ||
-                    Boolean(selectedApp.taskAssigned);
-                  return (
-                    <div
-                      className={`rounded-xl border border-slate-200 bg-white p-4 transition ${
-                        !canManageTask ? 'opacity-60' : ''
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                            Assigned Task
-                          </p>
-                          <p className="mt-0.5 text-sm font-medium text-slate-700">
-                            {!canManageTask
-                              ? 'Shortlist the candidate or mark interview attended to assign a task.'
-                              : selectedApp.taskAssigned
-                                ? selectedApp.taskCompleted
-                                  ? 'Task assigned & completed'
-                                  : 'Task assigned — awaiting completion'
-                                : 'No task assigned yet'}
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={!canManageTask || trackingUpdating === selectedApp._id}
-                            onClick={() => {
-                              const nextAssigned = !selectedApp.taskAssigned;
-                              void updateTracking(
-                                selectedApp._id,
-                                { taskAssigned: nextAssigned },
-                                nextAssigned ? 'Task assigned' : 'Task unassigned'
-                              );
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                              selectedApp.taskAssigned
-                                ? 'bg-violet-600 text-white hover:bg-violet-700'
-                                : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
-                            }`}
-                          >
-                            <ClipboardList size={13} />
-                            {selectedApp.taskAssigned ? 'Task Assigned' : 'Assign Task'}
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={
-                              !canManageTask ||
-                              !selectedApp.taskAssigned ||
-                              trackingUpdating === selectedApp._id
-                            }
-                            onClick={() => {
-                              const nextCompleted = !selectedApp.taskCompleted;
-                              void updateTracking(
-                                selectedApp._id,
-                                { taskCompleted: nextCompleted },
-                                nextCompleted ? 'Task marked as completed' : 'Task marked as pending'
-                              );
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                              selectedApp.taskCompleted
-                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
-                            }`}
-                          >
-                            <ClipboardCheck size={13} />
-                            {selectedApp.taskCompleted ? 'Completed' : 'Mark Completed'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {canManageTask && selectedApp.taskAssigned && (
-                        <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
-                          <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-slate-400">
-                            {selectedApp.taskAssignedAt && (
-                              <span>Assigned: {formatShortDateTime(selectedApp.taskAssignedAt)}</span>
-                            )}
-                            {selectedApp.taskCompleted && selectedApp.taskCompletedAt && (
-                              <span className="text-emerald-600">
-                                Completed: {formatShortDateTime(selectedApp.taskCompletedAt)}
-                              </span>
-                            )}
-                          </div>
-                          <textarea
-                            rows={2}
-                            value={draftTaskDetails}
-                            onChange={(e) => setDraftTaskDetails(e.target.value)}
-                            placeholder="Task description, instructions, or link..."
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
-                          />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              value={draftTaskDeadline}
-                              onChange={(e) => setDraftTaskDeadline(e.target.value)}
-                              placeholder="Deadline (e.g., Dec 30, 11:59 PM)"
-                              className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
-                            />
-                            {isTaskDetailsDirty && (
-                              <button
-                                type="button"
-                                disabled={trackingUpdating === selectedApp._id}
-                                onClick={() =>
-                                  void updateTracking(
-                                    selectedApp._id,
-                                    { taskDetails: draftTaskDetails, taskDeadline: draftTaskDeadline },
-                                    'Task details saved'
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                              >
-                                <Save size={12} /> Save Task
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                <div className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Assigned Task
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium text-slate-700">
+                        {selectedApp.taskAssigned
+                          ? selectedApp.taskCompleted
+                            ? 'Task assigned & completed'
+                            : 'Task assigned — awaiting completion'
+                          : 'No task assigned yet'}
+                      </p>
                     </div>
-                  );
-                })()}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={trackingUpdating === selectedApp._id}
+                        onClick={() => {
+                          if (!selectedApp.taskAssigned) {
+                            openAssignTaskModal(selectedApp);
+                          } else {
+                            void updateTracking(
+                              selectedApp._id,
+                              { taskAssigned: false },
+                              'Task unassigned'
+                            );
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedApp.taskAssigned
+                            ? 'bg-violet-600 text-white hover:bg-violet-700'
+                            : 'border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                        }`}
+                      >
+                        <ClipboardList size={13} />
+                        {selectedApp.taskAssigned ? 'Task Assigned' : 'Assign Task'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!selectedApp.taskAssigned || trackingUpdating === selectedApp._id}
+                        onClick={() => {
+                          const nextCompleted = !selectedApp.taskCompleted;
+                          void updateTracking(
+                            selectedApp._id,
+                            { taskCompleted: nextCompleted },
+                            nextCompleted ? 'Task marked as completed' : 'Task marked as pending'
+                          );
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedApp.taskCompleted
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : 'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <ClipboardCheck size={13} />
+                        {selectedApp.taskCompleted ? 'Completed' : 'Mark Completed'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {selectedApp.taskAssigned && (
+                    <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-slate-400">
+                        {selectedApp.taskAssignedAt && (
+                          <span>Assigned: {formatShortDateTime(selectedApp.taskAssignedAt)}</span>
+                        )}
+                        {selectedApp.taskCompleted && selectedApp.taskCompletedAt && (
+                          <span className="text-emerald-600">
+                            Completed: {formatShortDateTime(selectedApp.taskCompletedAt)}
+                          </span>
+                        )}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={draftTaskDetails}
+                        onChange={(e) => setDraftTaskDetails(e.target.value)}
+                        placeholder="Task description, instructions, or link..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={draftTaskDeadline}
+                          onChange={(e) => setDraftTaskDeadline(e.target.value)}
+                          placeholder="Deadline (e.g., Dec 30, 11:59 PM)"
+                          className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                        />
+                        {isTaskDetailsDirty && (
+                          <button
+                            type="button"
+                            disabled={trackingUpdating === selectedApp._id}
+                            onClick={() =>
+                              void updateTracking(
+                                selectedApp._id,
+                                { taskDetails: draftTaskDetails, taskDeadline: draftTaskDeadline },
+                                'Task details saved'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            <Save size={12} /> Save Task
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1908,6 +1939,91 @@ export const RecruitmentManager: React.FC<RecruitmentManagerProps> = ({ user, on
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Assign Task Modal */}
+      {assignTaskApp && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-violet-600">
+                  Assign Candidate Task
+                </p>
+                <h3 className="mt-1 font-orbitron text-lg font-bold text-slate-900">
+                  {assignTaskApp.fullName}
+                </h3>
+                <p className="mt-0.5 font-mono text-xs text-slate-500">
+                  {assignTaskApp.studentId} • {assignTaskApp.firstPreference}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignTaskApp(null)}
+                className="rounded-full p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Task Instructions
+                </label>
+                <textarea
+                  rows={4}
+                  value={assignTaskDetails}
+                  onChange={(e) => setAssignTaskDetails(e.target.value)}
+                  placeholder="Describe the task, requirements, or paste a document/repo link..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Deadline (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={assignTaskDeadline}
+                  onChange={(e) => setAssignTaskDeadline(e.target.value)}
+                  placeholder="e.g., Wednesday, Dec 30 at 11:59 PM"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={assignTaskSendMail}
+                  onChange={(e) => setAssignTaskSendMail(e.target.checked)}
+                  className="h-4 w-4 accent-violet-600"
+                />
+                <Mail size={14} className="text-violet-600" />
+                Email task details to candidate immediately
+              </label>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignTaskApp(null)}
+                className="rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-slate-600 transition hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmAssignTask()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-violet-600 px-5 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-white transition hover:bg-violet-700"
+              >
+                <ClipboardList size={13} />
+                {assignTaskSendMail ? 'Assign & Email Task' : 'Save Task'}
+              </button>
             </div>
           </div>
         </div>

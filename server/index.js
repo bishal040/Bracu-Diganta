@@ -16,6 +16,7 @@ import Application from './models/Application.js';
 import MemberRole, { PORTAL_ROLES } from './models/MemberRole.js';
 import Announcement from './models/Announcement.js';
 import WeeklyMeetingConfig from './models/WeeklyMeetingConfig.js';
+import TeamTask from './models/TeamTask.js';
 import {
   DEFAULT_INTERVIEW_LOCATION,
   calculateNextInterviewDate,
@@ -28,6 +29,7 @@ import {
   sendAnnouncementEmail,
   sendWeeklyMeetingReminderEmail,
   processDueWeeklyMeetingReminder,
+  sendTeamTaskAssignedEmail,
 } from './services/recruitmentMailer.js';
 
 const execFileAsync = promisify(execFile);
@@ -1697,6 +1699,197 @@ app.post('/api/portal/weekly-meeting/send-now', requireAnnouncementModerator, as
   } catch (error) {
     console.error('Error sending weekly meeting reminder now:', error);
     res.status(500).json({ error: 'Failed to send weekly meeting reminder' });
+  }
+});
+
+// ==========================================
+// PORTAL TEAM TASKS API
+// ==========================================
+
+app.get('/api/portal/tasks', requireAuth, async (req, res) => {
+  try {
+    const canManage = isAnnouncementModeratorRole(req.memberRole);
+    const allMembers = await listAllMembersWithRoles();
+    const memberDirectory = allMembers.map((m) => ({
+      email: normalizeEmail(m.email),
+      name: m.name || '',
+      role: m.role,
+    }));
+
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(200).json({
+        success: true,
+        tasks: [],
+        members: memberDirectory,
+        canManage,
+        currentUserEmail: req.userEmail,
+        mailerConfigured: isMailerConfigured(),
+      });
+    }
+
+    const tasks = await TeamTask.find({}).sort({ createdAt: -1 }).lean();
+    res.status(200).json({
+      success: true,
+      tasks,
+      members: memberDirectory,
+      canManage,
+      currentUserEmail: req.userEmail,
+      mailerConfigured: isMailerConfigured(),
+    });
+  } catch (error) {
+    console.error('Error fetching portal tasks:', error);
+    res.status(500).json({ error: 'Failed to load tasks' });
+  }
+});
+
+app.post('/api/portal/tasks', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const {
+      title,
+      description = '',
+      assignedTo = [],
+      subteam = '',
+      priority = 'medium',
+      deadline = '',
+      sendEmail = true,
+    } = req.body || {};
+
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Task title is required' });
+    }
+
+    const validPriorities = ['low', 'medium', 'high', 'urgent'];
+    const cleanPriority = validPriorities.includes(priority) ? priority : 'medium';
+
+    const allMembers = await listAllMembersWithRoles();
+    const nameByEmail = new Map(allMembers.map((m) => [normalizeEmail(m.email), m.name || '']));
+
+    const assigneeEmails = sanitizeEmailList(
+      Array.isArray(assignedTo)
+        ? assignedTo.map((item) => (typeof item === 'string' ? item : item?.email))
+        : []
+    );
+
+    const assignees = assigneeEmails.map((email) => ({
+      email,
+      name: nameByEmail.get(email) || '',
+    }));
+
+    let task = await TeamTask.create({
+      title: String(title).trim(),
+      description: String(description || '').trim(),
+      assignedTo: assignees,
+      assignedByName: req.user?.name || req.userEmail,
+      assignedByEmail: req.userEmail,
+      assignedByRole: req.memberRole,
+      subteam: String(subteam || '').trim(),
+      priority: cleanPriority,
+      status: 'todo',
+      deadline: String(deadline || '').trim(),
+    });
+
+    let mailResult = null;
+    if (sendEmail && assigneeEmails.length > 0) {
+      mailResult = await sendTeamTaskAssignedEmail({ task, recipients: assigneeEmails });
+      task = await TeamTask.findByIdAndUpdate(
+        task._id,
+        {
+          $set: {
+            emailSent: Boolean(mailResult.sent),
+            emailSentAt: mailResult.sent ? new Date() : null,
+            emailError: mailResult.sent ? '' : (mailResult.error || ''),
+          },
+        },
+        { new: true }
+      );
+    }
+
+    res.status(201).json({
+      success: true,
+      task,
+      emailSent: mailResult ? Boolean(mailResult.sent) : false,
+      emailError: mailResult && !mailResult.sent ? mailResult.error : undefined,
+    });
+  } catch (error) {
+    console.error('Error creating task:', error);
+    res.status(500).json({ error: 'Failed to create task' });
+  }
+});
+
+app.patch('/api/portal/tasks/:id', requireAuth, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const existing = await TeamTask.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Task not found' });
+    }
+
+    const canManage = isAnnouncementModeratorRole(req.memberRole);
+    const isAssignedToMe = (existing.assignedTo || []).some(
+      (a) => normalizeEmail(a.email) === req.userEmail
+    );
+
+    if (!canManage && !isAssignedToMe) {
+      return res.status(403).json({ error: 'Forbidden: Only leads or assigned members can update this task' });
+    }
+
+    const { title, description, assignedTo, subteam, priority, status, deadline } = req.body || {};
+    const validStatuses = ['todo', 'in_progress', 'completed'];
+    const validPriorities = ['low', 'medium', 'high', 'urgent'];
+
+    const update = {};
+    if (validStatuses.includes(status)) {
+      update.status = status;
+      update.completedAt = status === 'completed' ? (existing.completedAt || new Date()) : null;
+    }
+
+    if (canManage) {
+      if (typeof title === 'string' && title.trim()) update.title = title.trim();
+      if (typeof description === 'string') update.description = description.trim();
+      if (typeof subteam === 'string') update.subteam = subteam.trim();
+      if (validPriorities.includes(priority)) update.priority = priority;
+      if (typeof deadline === 'string') update.deadline = deadline.trim();
+      if (Array.isArray(assignedTo)) {
+        const allMembers = await listAllMembersWithRoles();
+        const nameByEmail = new Map(allMembers.map((m) => [normalizeEmail(m.email), m.name || '']));
+        const emails = sanitizeEmailList(
+          assignedTo.map((item) => (typeof item === 'string' ? item : item?.email))
+        );
+        update.assignedTo = emails.map((email) => ({
+          email,
+          name: nameByEmail.get(email) || '',
+        }));
+      }
+    }
+
+    const task = await TeamTask.findByIdAndUpdate(req.params.id, { $set: update }, { new: true });
+    res.status(200).json({ success: true, task });
+  } catch (error) {
+    console.error('Error updating task:', error);
+    res.status(500).json({ error: 'Failed to update task' });
+  }
+});
+
+app.delete('/api/portal/tasks/:id', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+    const deleted = await TeamTask.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Task not found' });
+    }
+    res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('Error deleting task:', error);
+    res.status(500).json({ error: 'Failed to delete task' });
   }
 });
 

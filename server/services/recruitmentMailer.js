@@ -644,3 +644,69 @@ export async function processDueWeeklyMeetingReminder(WeeklyMeetingConfigModel, 
 
   return { ...result, occurrenceKey, meetingDate };
 }
+
+// ============================================================================
+// PORTAL TEAM TASK ASSIGNMENT EMAIL
+// ============================================================================
+
+const PRIORITY_COLORS = {
+  low: '#475569',
+  medium: BLUE,
+  high: '#b45309',
+  urgent: '#b42318',
+};
+
+export async function sendTeamTaskAssignedEmail({ task, recipients }) {
+  if (!getTransporter()) return { sent: false, count: 0, error: NOT_CONFIGURED };
+
+  const toList = cleanEmails(recipients);
+  if (toList.length === 0) return { sent: false, count: 0, error: 'No assignee email addresses found' };
+
+  const priority = String(task.priority || 'medium').toLowerCase();
+  const priorityLabel = priority.charAt(0).toUpperCase() + priority.slice(1);
+  const priorityColor = PRIORITY_COLORS[priority] || BLUE;
+  const assigner = task.assignedByName || task.assignedByEmail || 'BRACU Diganta Lead';
+  const deadline = String(task.deadline || '').trim();
+  const subteam = String(task.subteam || '').trim();
+  const description = String(task.description || '').trim();
+
+  const result = await deliver('team task email', {
+    from: `"BRACU Diganta Portal" <${getSenderEmail()}>`,
+    to: toList.join(', '),
+    subject: `[BRACU Diganta Task] ${task.title}`,
+    text: toText([
+      'Hello,',
+      '',
+      `You have been assigned a new task on the BRACU Diganta Portal: ${task.title}`,
+      '',
+      `Priority: ${priorityLabel}`,
+      subteam ? `Sub-team: ${subteam}` : null,
+      deadline ? `Deadline: ${deadline}` : null,
+      `Assigned by: ${assigner}`,
+      description ? `\nTask details:\n${description}` : null,
+      '',
+      'Please update your progress in the BRACU Diganta Portal (Tasks tab).',
+      '',
+      'Best regards,',
+      'Team BRACU Diganta',
+    ]),
+    html: renderEmail({
+      title: task.title,
+      kicker: { text: `New task assigned · ${priorityLabel} priority`, color: priorityColor },
+      preheader: description ? description.slice(0, 120) : `Assigned by ${assigner}`,
+      body:
+        paragraph('You have been assigned a new task on the BRACU Diganta Portal.') +
+        detailsTable([
+          ['Priority', priorityLabel],
+          ['Sub-team', subteam],
+          ['Deadline', deadline],
+          ['Assigned by', assigner],
+        ]) +
+        (description ? textPanel('Task details', multiline(description)) : '') +
+        paragraph('Please log in to the BRACU Diganta Portal to track and mark your task as completed.'),
+      footer: 'Task notification from the BRACU Diganta Portal.',
+    }),
+  });
+
+  return result.sent ? { sent: true, count: toList.length } : { ...result, count: 0 };
+}

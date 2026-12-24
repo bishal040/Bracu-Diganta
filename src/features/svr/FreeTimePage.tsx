@@ -33,6 +33,7 @@ import {
   Megaphone,
   Menu,
   ArrowLeft,
+  ListTodo,
 } from 'lucide-react';
 import { svrAuth, svrProvider } from './firebase';
 import { auth as digantaAuth } from '../../config/firebase';
@@ -55,6 +56,9 @@ const RoleManager = lazy(() =>
 );
 const AnnouncementManager = lazy(() =>
   import('../portal/AnnouncementManager').then((m) => ({ default: m.AnnouncementManager }))
+);
+const TaskManager = lazy(() =>
+  import('../portal/TaskManager').then((m) => ({ default: m.TaskManager }))
 );
 
 const API_URL = import.meta.env.VITE_SVR_API_URL || 'https://svr-avh9.onrender.com/api/users';
@@ -86,7 +90,7 @@ function formatAuthError(err: unknown): string {
   return msg || 'Google sign-in failed. Please try again.';
 }
 
-type PortalTab = 'routine' | 'announcements' | 'applications' | 'blogs' | 'roles';
+type PortalTab = 'routine' | 'announcements' | 'tasks' | 'applications' | 'blogs' | 'roles';
 
 const DAYS = [
   { id: 'SUN', short: 'Sun', full: 'Sunday' },
@@ -982,6 +986,7 @@ export function FreeTimePage() {
   const rawTab = searchParams.get('tab');
   const activePortalTab: PortalTab = useMemo(() => {
     if (rawTab === 'announcements') return 'announcements';
+    if (rawTab === 'tasks') return 'tasks';
     if (!isAdmin) return 'routine';
     if (rawTab === 'applications' || rawTab === 'recruitment') return 'applications';
     if (rawTab === 'blogs') return 'blogs';
@@ -1064,6 +1069,7 @@ export function FreeTimePage() {
       badge: `${myCourses.length}`,
     },
     { id: 'announcements', label: 'Announcements', Icon: Megaphone },
+    { id: 'tasks', label: 'Assign Tasks', Icon: ListTodo },
   ];
 
   const adminTabs: { id: PortalTab; label: string; Icon: typeof Calendar }[] = [
@@ -1084,6 +1090,10 @@ export function FreeTimePage() {
     announcements: {
       title: 'Announcements & Weekly Meeting',
       subtitle: 'Team updates, member email broadcasts, and recurring meeting reminders.',
+    },
+    tasks: {
+      title: 'Team Tasks & Assignments',
+      subtitle: 'Assign tasks to BRACU Diganta members, email notifications, and track progress.',
     },
     applications: {
       title: 'Recruitment Pipeline',
@@ -1320,6 +1330,18 @@ export function FreeTimePage() {
                 portalRole={portalRole}
                 canModerate={canModerateAnnouncements}
               />
+            </Suspense>
+          </div>
+        ) : activePortalTab === 'tasks' ? (
+          <div>
+            <Suspense
+              fallback={
+                <div className="py-16 text-center font-mono text-sm text-slate-500">
+                  Loading team tasks...
+                </div>
+              }
+            >
+              <TaskManager user={user} canManage={canModerateAnnouncements} />
             </Suspense>
           </div>
         ) : activePortalTab === 'applications' && isAdmin ? (
