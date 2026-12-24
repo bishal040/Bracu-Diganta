@@ -30,6 +30,7 @@ import {
   LogOut,
   ShieldCheck,
   ClipboardList,
+  Megaphone,
 } from 'lucide-react';
 import { svrAuth, svrProvider } from './firebase';
 import { auth as digantaAuth } from '../../config/firebase';
@@ -49,6 +50,9 @@ const AdminBlogManager = lazy(() =>
 );
 const RoleManager = lazy(() =>
   import('../portal/RoleManager').then((m) => ({ default: m.RoleManager }))
+);
+const AnnouncementManager = lazy(() =>
+  import('../portal/AnnouncementManager').then((m) => ({ default: m.AnnouncementManager }))
 );
 
 const API_URL = import.meta.env.VITE_SVR_API_URL || 'https://svr-avh9.onrender.com/api/users';
@@ -80,7 +84,7 @@ function formatAuthError(err: unknown): string {
   return msg || 'Google sign-in failed. Please try again.';
 }
 
-type PortalTab = 'routine' | 'applications' | 'blogs' | 'roles';
+type PortalTab = 'routine' | 'announcements' | 'applications' | 'blogs' | 'roles';
 
 const DAYS = [
   { id: 'SUN', short: 'Sun', full: 'Sunday' },
@@ -967,10 +971,13 @@ export function FreeTimePage() {
 
   const isAdmin = roleResolved && serverIsAdmin && isAdminRole(portalRole);
   const isSuperAdmin = roleResolved && serverIsSuperAdmin && isSuperAdminRole(portalRole);
+  const canModerateAnnouncements =
+    roleResolved && (isAdmin || portalRole === 'sub_team_lead');
   const roleInfo = ROLE_MAP[portalRole] || ROLE_MAP.probational_member;
 
   const rawTab = searchParams.get('tab');
   const activePortalTab: PortalTab = useMemo(() => {
+    if (rawTab === 'announcements') return 'announcements';
     if (!isAdmin) return 'routine';
     if (rawTab === 'applications' || rawTab === 'recruitment') return 'applications';
     if (rawTab === 'blogs') return 'blogs';
@@ -1035,6 +1042,7 @@ export function FreeTimePage() {
 
   const portalNavTabs: { id: PortalTab; label: string; Icon: typeof Calendar }[] = [
     { id: 'routine', label: 'Routine & Free Time', Icon: Calendar },
+    { id: 'announcements', label: 'Announcements', Icon: Megaphone },
     ...(isAdmin
       ? [
           { id: 'applications' as const, label: 'Recruitment', Icon: ClipboardList },
@@ -1089,27 +1097,25 @@ export function FreeTimePage() {
               )}
             </div>
 
-            {isAdmin && (
-              <div className="no-scrollbar order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 lg:order-2 lg:w-auto">
-                {portalNavTabs.map(({ id, label, Icon }) => {
-                  const active = activePortalTab === id;
-                  return (
-                    <button
-                      key={id}
-                      onClick={() => setPortalTab(id)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs font-bold transition ${focusRing} ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Icon className="size-3.5" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <div className="no-scrollbar order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 lg:order-2 lg:w-auto">
+              {portalNavTabs.map(({ id, label, Icon }) => {
+                const active = activePortalTab === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => setPortalTab(id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs font-bold transition ${focusRing} ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="size-3.5" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="order-2 flex min-w-0 shrink-0 items-center gap-2.5 lg:order-3">
               <Avatar person={{ name: user.displayName, photo: user.photoURL }} size={28} />
@@ -1124,7 +1130,23 @@ export function FreeTimePage() {
           </div>
         </header>
 
-        {activePortalTab === 'applications' && isAdmin ? (
+        {activePortalTab === 'announcements' ? (
+          <div className="py-6">
+            <Suspense
+              fallback={
+                <div className="py-16 text-center font-mono text-sm text-slate-500">
+                  Loading announcements...
+                </div>
+              }
+            >
+              <AnnouncementManager
+                user={user}
+                portalRole={portalRole}
+                canModerate={canModerateAnnouncements}
+              />
+            </Suspense>
+          </div>
+        ) : activePortalTab === 'applications' && isAdmin ? (
           <div className="py-6">
             <Suspense
               fallback={

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
@@ -13,6 +14,21 @@ import multer from 'multer';
 import Contact from './models/Contact.js';
 import Application from './models/Application.js';
 import MemberRole, { PORTAL_ROLES } from './models/MemberRole.js';
+import Announcement from './models/Announcement.js';
+import WeeklyMeetingConfig from './models/WeeklyMeetingConfig.js';
+import {
+  DEFAULT_INTERVIEW_LOCATION,
+  calculateNextInterviewDate,
+  isMailerConfigured,
+  sendInterviewInviteEmail,
+  sendInterviewReminderEmail,
+  sendShortlistTaskEmail,
+  processDueInterviewReminders,
+  getNextWeeklyMeetingOccurrence,
+  sendAnnouncementEmail,
+  sendWeeklyMeetingReminderEmail,
+  processDueWeeklyMeetingReminder,
+} from './services/recruitmentMailer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -82,6 +98,8 @@ const getDefaultSeedRole = (email) => {
 };
 
 const isAdminRole = (role) => role === 'super_admin' || role === 'team_lead';
+const isAnnouncementModeratorRole = (role) =>
+  role === 'super_admin' || role === 'team_lead' || role === 'sub_team_lead';
 
 // Enforces backend allowlist regardless of any stored DB record or client claim
 const resolveAuthorizedRole = (email, storedRole) => {
@@ -273,6 +291,72 @@ const requireSuperAdmin = async (req, res, next) => {
   });
 };
 
+const requireAnnouncementModerator = async (req, res, next) => {
+  await requireAuth(req, res, () => {
+    if (!isAnnouncementModeratorRole(req.memberRole)) {
+      return res.status(403).json({ error: 'Forbidden: Admins and Moderators only' });
+    }
+    next();
+  });
+};
+
+const VALID_AUDIENCES = ['all', 'active', 'general_member', 'probational_member', 'leads', 'alumni'];
+
+async function getMemberEmailsByAudience(audience = 'all') {
+  const members = await listAllMembersWithRoles();
+  const filtered = members.filter((m) => {
+    if (!m?.email) return false;
+    if (audience === 'active') return m.role !== 'alumni';
+    if (audience === 'leads') return isAnnouncementModeratorRole(m.role);
+    if (audience === 'general_member') return m.role === 'general_member';
+    if (audience === 'probational_member') return m.role === 'probational_member';
+    if (audience === 'alumni') return m.role === 'alumni';
+    return true;
+  });
+  return Array.from(new Set(filtered.map((m) => normalizeEmail(m.email)).filter(Boolean)));
+}
+
+function sanitizeEmailList(list) {
+  if (!Array.isArray(list)) return [];
+  return Array.from(
+    new Set(
+      list
+        .map((e) => normalizeEmail(e))
+        .filter((e) => e && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+    )
+  );
+}
+
+async function getWeeklyMeetingRecipients(config) {
+  const baseEmails = await getMemberEmailsByAudience(config?.audience || 'all');
+  const excluded = new Set(sanitizeEmailList(config?.excludedEmails || []));
+  const extra = sanitizeEmailList(config?.extraEmails || []);
+  const finalSet = new Set(baseEmails.filter((e) => !excluded.has(e)));
+  for (const email of extra) {
+    if (!excluded.has(email)) finalSet.add(email);
+  }
+  return Array.from(finalSet);
+}
+async function getOrCreateWeeklyMeetingConfig() {
+  if (mongoose.connection.readyState !== 1) return null;
+  let config = await WeeklyMeetingConfig.findOne({ key: 'weekly_meeting' });
+  if (!config) {
+    config = await WeeklyMeetingConfig.create({
+      key: 'weekly_meeting',
+      enabled: true,
+      title: 'BRACU Diganta Weekly Team Meeting',
+      dayOfWeek: 4,
+      timeHHMM: '17:00',
+      location: DEFAULT_INTERVIEW_LOCATION,
+      reminderHoursBefore: 24,
+      audience: 'all',
+      extraEmails: [],
+      excludedEmails: [],
+    });
+  }
+  return config;
+}
+
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
@@ -354,6 +438,7 @@ app.post('/api/careers', upload.single('cvFile'), async (req, res) => {
       }
     }
 
+    const scheduledAt = calculateNextInterviewDate(new Date());
     const applicationData = {
       ...data,
       softwareTools: data.softwareTools || [],
@@ -361,7 +446,9 @@ app.post('/api/careers', upload.single('cvFile'), async (req, res) => {
       completedCredits: data.completedCredits,
       technicalSkills: data.technicalSkills || [],
       cvFileUrl: data.cvFileUrl || '',
-      cvFilename: data.cvFilename || (req.file ? req.file.originalname : '')
+      cvFilename: data.cvFilename || (req.file ? req.file.originalname : ''),
+      interviewScheduledAt: scheduledAt,
+      interviewLocation: DEFAULT_INTERVIEW_LOCATION,
     };
 
     // Store CV file directly in MongoDB if uploaded via multer
@@ -375,9 +462,27 @@ app.post('/api/careers', upload.single('cvFile'), async (req, res) => {
 
     const newApplication = new Application(applicationData);
     await newApplication.save();
+
+    // Send automatic interview invitation email (graceful if SMTP is not yet configured)
+    const mailResult = await sendInterviewInviteEmail(newApplication);
+    await Application.findByIdAndUpdate(newApplication._id, {
+      $set: {
+        interviewInviteSent: Boolean(mailResult.sent),
+        interviewInviteSentAt: mailResult.sent ? new Date() : null,
+        interviewInviteError: mailResult.sent ? '' : (mailResult.error || ''),
+      },
+    });
     
-    console.log('New Recruitment Application Saved!');
-    res.status(201).json({ success: true, message: 'Application submitted successfully!' });
+    console.log(
+      `New Recruitment Application Saved! Scheduled interview: ${scheduledAt.toISOString()} | Invite sent: ${mailResult.sent}`
+    );
+    res.status(201).json({
+      success: true,
+      message: 'Application submitted successfully!',
+      interviewScheduledAt: scheduledAt,
+      interviewLocation: DEFAULT_INTERVIEW_LOCATION,
+      interviewInviteSent: Boolean(mailResult.sent),
+    });
   } catch (error) {
     console.error('Error saving application:', error);
     res.status(500).json({ error: 'Failed to process application' });
@@ -408,7 +513,11 @@ app.get('/api/careers/applications', requireAdmin, async (req, res) => {
   try {
     // Select all fields except cvFile.data to avoid downloading massive binary data
     const applications = await Application.find({}).select('-cvFile.data').sort({ createdAt: -1 });
-    res.status(200).json({ success: true, applications });
+    res.status(200).json({
+      success: true,
+      applications,
+      mailerConfigured: isMailerConfigured(),
+    });
   } catch (error) {
     console.error('Error fetching applications:', error);
     res.status(500).json({ error: 'Failed to retrieve applications' });
@@ -418,25 +527,64 @@ app.get('/api/careers/applications', requireAdmin, async (req, res) => {
 // Route to update a single application's recruitment status
 app.patch('/api/careers/applications/:id/status', requireAdmin, async (req, res) => {
   try {
-    const { status } = req.body;
-    const validStatuses = ['applied', 'shortlisted', 'selected', 'rejected'];
+    const { status, taskDetails, taskDeadline } = req.body;
+    const validStatuses = ['applied', 'shortlisted', 'interview', 'selected', 'rejected'];
     
     if (!status || !validStatuses.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
     }
 
-    const application = await Application.findByIdAndUpdate(
-      req.params.id,
-      { status },
-      { new: true, select: '-cvFile.data' }
-    );
-
-    if (!application) {
+    const existing = await Application.findById(req.params.id).select('-cvFile.data');
+    if (!existing) {
       return res.status(404).json({ error: 'Application not found' });
     }
 
-    console.log(`Application ${req.params.id} status updated to: ${status}`);
-    res.status(200).json({ success: true, application });
+    const previousStatus = existing.status || 'applied';
+    const updateFields = { status };
+
+    if (status === 'shortlisted') {
+      if (typeof taskDetails === 'string' && taskDetails.trim()) {
+        updateFields.taskDetails = taskDetails.trim();
+        updateFields.taskAssigned = true;
+        updateFields.taskAssignedAt = existing.taskAssignedAt || new Date();
+      }
+      if (typeof taskDeadline === 'string') {
+        updateFields.taskDeadline = taskDeadline.trim();
+      }
+    }
+
+    let application = await Application.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateFields },
+      { new: true, select: '-cvFile.data' }
+    );
+
+    let shortlistEmailResult = null;
+    if (previousStatus !== 'shortlisted' && status === 'shortlisted') {
+      shortlistEmailResult = await sendShortlistTaskEmail(application);
+      application = await Application.findByIdAndUpdate(
+        req.params.id,
+        {
+          $set: {
+            shortlistEmailSent: Boolean(shortlistEmailResult.sent),
+            shortlistEmailSentAt: shortlistEmailResult.sent ? new Date() : application.shortlistEmailSentAt,
+            shortlistEmailError: shortlistEmailResult.sent ? '' : (shortlistEmailResult.error || 'Failed to send'),
+          },
+        },
+        { new: true, select: '-cvFile.data' }
+      );
+    }
+
+    console.log(
+      `Application ${req.params.id} status updated: ${previousStatus} -> ${status}` +
+        (shortlistEmailResult ? ` | Shortlist task email sent: ${shortlistEmailResult.sent}` : '')
+    );
+    res.status(200).json({
+      success: true,
+      application,
+      shortlistEmailSent: shortlistEmailResult ? Boolean(shortlistEmailResult.sent) : undefined,
+      shortlistEmailError: shortlistEmailResult && !shortlistEmailResult.sent ? shortlistEmailResult.error : undefined,
+    });
   } catch (error) {
     console.error('Error updating application status:', error);
     res.status(500).json({ error: 'Failed to update status' });
@@ -446,8 +594,8 @@ app.patch('/api/careers/applications/:id/status', requireAdmin, async (req, res)
 // Route to bulk-update multiple applications' recruitment status
 app.patch('/api/careers/applications/bulk-status', requireAdmin, async (req, res) => {
   try {
-    const { ids, status } = req.body;
-    const validStatuses = ['applied', 'shortlisted', 'selected', 'rejected'];
+    const { ids, status, taskDetails, taskDeadline } = req.body;
+    const validStatuses = ['applied', 'shortlisted', 'interview', 'selected', 'rejected'];
 
     if (!ids || !Array.isArray(ids) || ids.length === 0) {
       return res.status(400).json({ error: 'ids must be a non-empty array' });
@@ -456,17 +604,321 @@ app.patch('/api/careers/applications/bulk-status', requireAdmin, async (req, res
       return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
     }
 
-    const result = await Application.updateMany(
-      { _id: { $in: ids } },
-      { status }
+    const existingApps = await Application.find({ _id: { $in: ids } }).select('-cvFile.data');
+    const newlyShortlistedIds = new Set(
+      existingApps
+        .filter((a) => (a.status || 'applied') !== 'shortlisted' && status === 'shortlisted')
+        .map((a) => String(a._id))
     );
 
-    console.log(`Bulk status update: ${result.modifiedCount} applications updated to ${status}`);
-    res.status(200).json({ success: true, modifiedCount: result.modifiedCount });
+    const updateFields = { status };
+    if (status === 'shortlisted') {
+      if (typeof taskDetails === 'string' && taskDetails.trim()) {
+        updateFields.taskDetails = taskDetails.trim();
+        updateFields.taskAssigned = true;
+        updateFields.taskAssignedAt = new Date();
+      }
+      if (typeof taskDeadline === 'string') {
+        updateFields.taskDeadline = taskDeadline.trim();
+      }
+    }
+
+    const result = await Application.updateMany(
+      { _id: { $in: ids } },
+      { $set: updateFields }
+    );
+
+    let emailsSent = 0;
+    let emailsFailed = 0;
+
+    if (status === 'shortlisted' && newlyShortlistedIds.size > 0) {
+      const updatedTargets = await Application.find({
+        _id: { $in: Array.from(newlyShortlistedIds) },
+      }).select('-cvFile.data');
+
+      for (const app of updatedTargets) {
+        const mailRes = await sendShortlistTaskEmail(app);
+        await Application.findByIdAndUpdate(app._id, {
+          $set: {
+            shortlistEmailSent: Boolean(mailRes.sent),
+            shortlistEmailSentAt: mailRes.sent ? new Date() : app.shortlistEmailSentAt,
+            shortlistEmailError: mailRes.sent ? '' : (mailRes.error || 'Failed to send'),
+          },
+        });
+        if (mailRes.sent) emailsSent += 1;
+        else emailsFailed += 1;
+      }
+    }
+
+    const updatedApplications = await Application.find({ _id: { $in: ids } }).select('-cvFile.data');
+
+    console.log(
+      `Bulk status update: ${result.modifiedCount} applications updated to ${status}` +
+        (status === 'shortlisted' ? ` | Shortlist task emails: ${emailsSent} sent, ${emailsFailed} failed` : '')
+    );
+    res.status(200).json({
+      success: true,
+      modifiedCount: result.modifiedCount,
+      emailsSent,
+      emailsFailed,
+      applications: updatedApplications,
+    });
   } catch (error) {
     console.error('Error in bulk status update:', error);
     res.status(500).json({ error: 'Failed to bulk update status' });
   }
+});
+
+// Route to update a single application's interview attendance & task tracking
+app.patch('/api/careers/applications/:id/tracking', requireAdmin, async (req, res) => {
+  try {
+    const {
+      interviewScheduledAt,
+      interviewLocation,
+      interviewAttended,
+      interviewAttendedAt,
+      taskAssigned,
+      taskCompleted,
+      taskDetails,
+      taskDeadline,
+    } = req.body;
+
+    const existing = await Application.findById(req.params.id).select('-cvFile.data');
+    if (!existing) {
+      return res.status(404).json({ error: 'Application not found' });
+    }
+
+    const update = {};
+
+    if (interviewScheduledAt !== undefined) {
+      if (interviewScheduledAt === null || interviewScheduledAt === '') {
+        update.interviewScheduledAt = null;
+      } else {
+        const parsed = new Date(interviewScheduledAt);
+        if (Number.isNaN(parsed.getTime())) {
+          return res.status(400).json({ error: 'Invalid interviewScheduledAt date' });
+        }
+        update.interviewScheduledAt = parsed;
+      }
+    }
+
+    if (typeof interviewLocation === 'string') {
+      update.interviewLocation = interviewLocation.trim() || DEFAULT_INTERVIEW_LOCATION;
+    }
+
+    if (typeof interviewAttended === 'boolean') {
+      update.interviewAttended = interviewAttended;
+      if (interviewAttended) {
+        if (interviewAttendedAt === undefined) {
+          update.interviewAttendedAt = existing.interviewAttendedAt || new Date();
+        }
+      } else {
+        update.interviewAttendedAt = null;
+      }
+    }
+
+    if (interviewAttendedAt !== undefined) {
+      if (interviewAttendedAt === null || interviewAttendedAt === '') {
+        update.interviewAttendedAt = null;
+      } else {
+        const parsed = new Date(interviewAttendedAt);
+        if (Number.isNaN(parsed.getTime())) {
+          return res.status(400).json({ error: 'Invalid interviewAttendedAt date' });
+        }
+        update.interviewAttendedAt = parsed;
+      }
+    }
+
+    if (typeof taskAssigned === 'boolean') {
+      update.taskAssigned = taskAssigned;
+      if (taskAssigned) {
+        update.taskAssignedAt = existing.taskAssignedAt || new Date();
+      } else {
+        update.taskAssignedAt = null;
+        update.taskCompleted = false;
+        update.taskCompletedAt = null;
+      }
+    }
+
+    if (typeof taskCompleted === 'boolean') {
+      const willBeAssigned =
+        typeof update.taskAssigned === 'boolean' ? update.taskAssigned : Boolean(existing.taskAssigned);
+      if (taskCompleted && !willBeAssigned) {
+        update.taskAssigned = true;
+        update.taskAssignedAt = existing.taskAssignedAt || new Date();
+      }
+      update.taskCompleted = taskCompleted;
+      update.taskCompletedAt = taskCompleted ? (existing.taskCompletedAt || new Date()) : null;
+    }
+
+    if (typeof taskDetails === 'string') {
+      update.taskDetails = taskDetails.trim();
+    }
+
+    if (typeof taskDeadline === 'string') {
+      update.taskDeadline = taskDeadline.trim();
+    }
+
+    const application = await Application.findByIdAndUpdate(
+      req.params.id,
+      { $set: update },
+      { new: true, select: '-cvFile.data' }
+    );
+
+    res.status(200).json({ success: true, application });
+  } catch (error) {
+    console.error('Error updating application tracking:', error);
+    res.status(500).json({ error: 'Failed to update interview/task tracking' });
+  }
+});
+
+// Route to bulk-update interview attendance / task tracking
+app.patch('/api/careers/applications/bulk-tracking', requireAdmin, async (req, res) => {
+  try {
+    const { ids, action } = req.body;
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids must be a non-empty array' });
+    }
+
+    const now = new Date();
+    let update = null;
+
+    switch (action) {
+      case 'mark_interview_attended':
+        update = { interviewAttended: true, interviewAttendedAt: now };
+        break;
+      case 'mark_interview_not_attended':
+        update = { interviewAttended: false, interviewAttendedAt: null };
+        break;
+      case 'assign_task':
+        update = { interviewAttended: true, taskAssigned: true, taskAssignedAt: now };
+        break;
+      case 'unassign_task':
+        update = { taskAssigned: false, taskAssignedAt: null, taskCompleted: false, taskCompletedAt: null };
+        break;
+      case 'complete_task':
+        update = { interviewAttended: true, taskAssigned: true, taskCompleted: true, taskCompletedAt: now };
+        break;
+      case 'incomplete_task':
+        update = { taskCompleted: false, taskCompletedAt: null };
+        break;
+      default:
+        return res.status(400).json({ error: 'Invalid bulk tracking action' });
+    }
+
+    const result = await Application.updateMany({ _id: { $in: ids } }, { $set: update });
+    const updatedApplications = await Application.find({ _id: { $in: ids } }).select('-cvFile.data');
+
+    res.status(200).json({
+      success: true,
+      modifiedCount: result.modifiedCount,
+      applications: updatedApplications,
+    });
+  } catch (error) {
+    console.error('Error in bulk tracking update:', error);
+    res.status(500).json({ error: 'Failed to bulk update tracking' });
+  }
+});
+
+// Route to manually send / resend interview invitation, 1-day reminder, or shortlist task email
+app.post('/api/careers/applications/:id/send-email', requireAdmin, async (req, res) => {
+  try {
+    const { type } = req.body || {};
+    if (type !== 'invite' && type !== 'reminder' && type !== 'shortlist') {
+      return res.status(400).json({ error: 'type must be "invite", "reminder", or "shortlist"' });
+    }
+
+    const application = await Application.findById(req.params.id).select('-cvFile.data');
+    if (!application) {
+      return res.status(404).json({ error: 'Application not found' });
+    }
+
+    // Ensure a scheduled interview date exists for older applications
+    if (!application.interviewScheduledAt) {
+      application.interviewScheduledAt = calculateNextInterviewDate(application.createdAt || new Date());
+    }
+    if (!application.interviewLocation) {
+      application.interviewLocation = DEFAULT_INTERVIEW_LOCATION;
+    }
+
+    const result =
+      type === 'invite'
+        ? await sendInterviewInviteEmail(application)
+        : type === 'reminder'
+          ? await sendInterviewReminderEmail(application)
+          : await sendShortlistTaskEmail(application);
+
+    const updateFields = {
+      interviewScheduledAt: application.interviewScheduledAt,
+      interviewLocation: application.interviewLocation,
+    };
+
+    if (type === 'invite') {
+      updateFields.interviewInviteSent = Boolean(result.sent);
+      updateFields.interviewInviteSentAt = result.sent ? new Date() : application.interviewInviteSentAt;
+      updateFields.interviewInviteError = result.sent ? '' : (result.error || 'Failed to send invite');
+    } else if (type === 'reminder') {
+      updateFields.interviewReminderSent = Boolean(result.sent);
+      updateFields.interviewReminderSentAt = result.sent ? new Date() : application.interviewReminderSentAt;
+      updateFields.interviewReminderError = result.sent ? '' : (result.error || 'Failed to send reminder');
+    } else {
+      updateFields.shortlistEmailSent = Boolean(result.sent);
+      updateFields.shortlistEmailSentAt = result.sent ? new Date() : application.shortlistEmailSentAt;
+      updateFields.shortlistEmailError = result.sent ? '' : (result.error || 'Failed to send shortlist task email');
+    }
+
+    const updated = await Application.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateFields },
+      { new: true, select: '-cvFile.data' }
+    );
+
+    if (!result.sent) {
+      return res.status(502).json({
+        success: false,
+        error: result.error || 'Failed to send email',
+        application: updated,
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      recipients: result.recipients,
+      application: updated,
+    });
+  } catch (error) {
+    console.error('Error sending recruitment email:', error);
+    res.status(500).json({ error: 'Failed to send recruitment email' });
+  }
+});
+
+// Route to trigger due 1-day-before interview reminders (Admin or CRON_SECRET)
+app.post('/api/careers/reminders/run', async (req, res) => {
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
+  const providedSecret = String(req.headers['x-cron-secret'] || req.query.secret || '').trim();
+  const isCronAuthorized = Boolean(cronSecret && providedSecret && cronSecret === providedSecret);
+
+  const runHandler = async () => {
+    try {
+      if (mongoose.connection.readyState !== 1) {
+        return res.status(503).json({ error: 'Database not connected' });
+      }
+      const summary = await processDueInterviewReminders(Application);
+      const weeklySummary = await processDueWeeklyMeetingReminder(
+        WeeklyMeetingConfig,
+        getWeeklyMeetingRecipients
+      );
+      res.status(200).json({ success: true, ...summary, weeklyMeetingReminder: weeklySummary });
+    } catch (error) {
+      console.error('Error running interview reminders:', error);
+      res.status(500).json({ error: 'Failed to process interview reminders' });
+    }
+  };
+
+  if (isCronAuthorized) {
+    return void runHandler();
+  }
+  return void requireAdmin(req, res, () => void runHandler());
 });
 
 // ============================================================================
@@ -940,10 +1392,348 @@ app.delete('/api/portal/members/:email', requireSuperAdmin, async (req, res) => 
   }
 });
 
+// ==========================================
+// PORTAL ANNOUNCEMENTS & WEEKLY MEETING API
+// ==========================================
+
+app.get('/api/portal/announcements', requireAuth, async (req, res) => {
+  try {
+    const canModerate = isAnnouncementModeratorRole(req.memberRole);
+    const allMembers = await listAllMembersWithRoles();
+
+    const memberDirectory = canModerate
+      ? allMembers.map((m) => ({
+          email: normalizeEmail(m.email),
+          name: m.name || '',
+          role: m.role,
+        }))
+      : [];
+
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(200).json({
+        success: true,
+        announcements: [],
+        weeklyMeeting: null,
+        nextMeetingAt: null,
+        memberCount: allMembers.length,
+        members: memberDirectory,
+        canModerate,
+        mailerConfigured: isMailerConfigured(),
+      });
+    }
+
+    const [announcements, weeklyMeeting] = await Promise.all([
+      Announcement.find({}).sort({ pinned: -1, createdAt: -1 }).lean(),
+      getOrCreateWeeklyMeetingConfig(),
+    ]);
+
+    const nextOccurrence = weeklyMeeting ? getNextWeeklyMeetingOccurrence(weeklyMeeting) : null;
+
+    res.status(200).json({
+      success: true,
+      announcements,
+      weeklyMeeting: weeklyMeeting ? weeklyMeeting.toObject() : null,
+      nextMeetingAt: nextOccurrence ? nextOccurrence.meetingDate.toISOString() : null,
+      memberCount: allMembers.length,
+      members: memberDirectory,
+      canModerate,
+      mailerConfigured: isMailerConfigured(),
+    });
+  } catch (error) {
+    console.error('Error fetching announcements:', error);
+    res.status(500).json({ error: 'Failed to load announcements' });
+  }
+});
+
+app.post('/api/portal/announcements', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const {
+      title,
+      content,
+      category = 'announcement',
+      pinned = false,
+      audience = 'all',
+      sendEmail = true,
+      recipients: customRecipients,
+    } = req.body || {};
+
+    if (!title || !String(title).trim() || !content || !String(content).trim()) {
+      return res.status(400).json({ error: 'Title and content are required' });
+    }
+
+    const validCategories = ['announcement', 'update', 'meeting', 'urgent'];
+    const cleanCategory = validCategories.includes(category) ? category : 'announcement';
+    const cleanAudience = VALID_AUDIENCES.includes(audience) ? audience : 'all';
+
+    let announcement = await Announcement.create({
+      title: String(title).trim(),
+      content: String(content).trim(),
+      category: cleanCategory,
+      pinned: Boolean(pinned),
+      audience: cleanAudience,
+      authorName: req.user?.name || req.userEmail,
+      authorEmail: req.userEmail,
+      authorRole: req.memberRole,
+    });
+
+    let mailResult = null;
+    if (sendEmail !== false) {
+      const recipients = Array.isArray(customRecipients)
+        ? sanitizeEmailList(customRecipients)
+        : await getMemberEmailsByAudience(cleanAudience);
+      mailResult = await sendAnnouncementEmail({ announcement, recipients, isUpdate: false });
+      announcement = await Announcement.findByIdAndUpdate(
+        announcement._id,
+        {
+          $set: {
+            emailSent: Boolean(mailResult.sent),
+            emailSentCount: mailResult.count || 0,
+            emailRecipients: mailResult.sent ? recipients : [],
+            emailSentAt: mailResult.sent ? new Date() : null,
+            emailError: mailResult.sent ? '' : (mailResult.error || ''),
+          },
+        },
+        { new: true }
+      );
+    }
+
+    res.status(201).json({
+      success: true,
+      announcement,
+      emailSent: mailResult ? Boolean(mailResult.sent) : false,
+      emailSentCount: mailResult ? mailResult.count : 0,
+      emailError: mailResult && !mailResult.sent ? mailResult.error : undefined,
+    });
+  } catch (error) {
+    console.error('Error creating announcement:', error);
+    res.status(500).json({ error: 'Failed to create announcement' });
+  }
+});
+
+app.patch('/api/portal/announcements/:id', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const existing = await Announcement.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Announcement not found' });
+    }
+
+    const {
+      title,
+      content,
+      category,
+      pinned,
+      audience,
+      sendEmail = false,
+      recipients: customRecipients,
+    } = req.body || {};
+    const validCategories = ['announcement', 'update', 'meeting', 'urgent'];
+
+    const updateFields = {};
+    if (typeof title === 'string' && title.trim()) updateFields.title = title.trim();
+    if (typeof content === 'string' && content.trim()) updateFields.content = content.trim();
+    if (validCategories.includes(category)) updateFields.category = category;
+    if (typeof pinned === 'boolean') updateFields.pinned = pinned;
+    if (VALID_AUDIENCES.includes(audience)) updateFields.audience = audience;
+
+    let announcement = await Announcement.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateFields },
+      { new: true }
+    );
+
+    let mailResult = null;
+    if (sendEmail) {
+      const recipients = Array.isArray(customRecipients)
+        ? sanitizeEmailList(customRecipients)
+        : await getMemberEmailsByAudience(announcement.audience || 'all');
+      mailResult = await sendAnnouncementEmail({ announcement, recipients, isUpdate: true });
+      announcement = await Announcement.findByIdAndUpdate(
+        announcement._id,
+        {
+          $set: {
+            emailSent: Boolean(mailResult.sent) || announcement.emailSent,
+            emailSentCount: mailResult.sent ? mailResult.count : announcement.emailSentCount,
+            emailRecipients: mailResult.sent ? recipients : announcement.emailRecipients,
+            emailSentAt: mailResult.sent ? new Date() : announcement.emailSentAt,
+            emailError: mailResult.sent ? '' : (mailResult.error || ''),
+          },
+        },
+        { new: true }
+      );
+    }
+
+    res.status(200).json({
+      success: true,
+      announcement,
+      emailSent: mailResult ? Boolean(mailResult.sent) : undefined,
+      emailSentCount: mailResult ? mailResult.count : undefined,
+      emailError: mailResult && !mailResult.sent ? mailResult.error : undefined,
+    });
+  } catch (error) {
+    console.error('Error updating announcement:', error);
+    res.status(500).json({ error: 'Failed to update announcement' });
+  }
+});
+
+app.delete('/api/portal/announcements/:id', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+    const deleted = await Announcement.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Announcement not found' });
+    }
+    res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('Error deleting announcement:', error);
+    res.status(500).json({ error: 'Failed to delete announcement' });
+  }
+});
+
+app.put('/api/portal/weekly-meeting', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+
+    const {
+      enabled,
+      title,
+      dayOfWeek,
+      timeHHMM,
+      location,
+      meetingLink,
+      agenda,
+      reminderHoursBefore,
+      audience,
+      extraEmails,
+      excludedEmails,
+    } = req.body || {};
+
+    const update = { updatedBy: req.userEmail };
+    if (typeof enabled === 'boolean') update.enabled = enabled;
+    if (typeof title === 'string' && title.trim()) update.title = title.trim();
+    if (Number.isInteger(Number(dayOfWeek)) && Number(dayOfWeek) >= 0 && Number(dayOfWeek) <= 6) {
+      update.dayOfWeek = Number(dayOfWeek);
+    }
+    if (typeof timeHHMM === 'string' && /^\d{2}:\d{2}$/.test(timeHHMM.trim())) {
+      update.timeHHMM = timeHHMM.trim();
+    }
+    if (typeof location === 'string') update.location = location.trim() || DEFAULT_INTERVIEW_LOCATION;
+    if (typeof meetingLink === 'string') update.meetingLink = meetingLink.trim();
+    if (typeof agenda === 'string') update.agenda = agenda.trim();
+    if (Number.isFinite(Number(reminderHoursBefore))) {
+      const hrs = Math.max(1, Math.min(168, Math.round(Number(reminderHoursBefore))));
+      update.reminderHoursBefore = hrs;
+    }
+    if (VALID_AUDIENCES.includes(audience)) update.audience = audience;
+    if (Array.isArray(extraEmails)) update.extraEmails = sanitizeEmailList(extraEmails);
+    if (Array.isArray(excludedEmails)) update.excludedEmails = sanitizeEmailList(excludedEmails);
+
+    const config = await WeeklyMeetingConfig.findOneAndUpdate(
+      { key: 'weekly_meeting' },
+      { $set: update, $setOnInsert: { key: 'weekly_meeting' } },
+      { upsert: true, new: true }
+    );
+
+    const nextOccurrence = getNextWeeklyMeetingOccurrence(config);
+    res.status(200).json({
+      success: true,
+      weeklyMeeting: config.toObject(),
+      nextMeetingAt: nextOccurrence.meetingDate.toISOString(),
+    });
+  } catch (error) {
+    console.error('Error saving weekly meeting config:', error);
+    res.status(500).json({ error: 'Failed to save weekly meeting settings' });
+  }
+});
+
+app.post('/api/portal/weekly-meeting/send-now', requireAnnouncementModerator, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Database not connected' });
+    }
+    const config = await getOrCreateWeeklyMeetingConfig();
+    const { meetingDate, occurrenceKey } = getNextWeeklyMeetingOccurrence(config);
+    const recipients = await getWeeklyMeetingRecipients(config);
+    const result = await sendWeeklyMeetingReminderEmail({ config, meetingDate, recipients });
+
+    const updated = await WeeklyMeetingConfig.findByIdAndUpdate(
+      config._id,
+      {
+        $set: {
+          lastReminderForOccurrence: result.sent ? occurrenceKey : config.lastReminderForOccurrence,
+          lastReminderSentAt: result.sent ? new Date() : config.lastReminderSentAt,
+          lastReminderCount: result.sent ? result.count : config.lastReminderCount,
+          lastReminderError: result.sent ? '' : (result.error || 'Failed to send reminder'),
+        },
+      },
+      { new: true }
+    );
+
+    if (!result.sent) {
+      return res.status(502).json({
+        success: false,
+        error: result.error || 'Failed to send weekly meeting reminder',
+        weeklyMeeting: updated.toObject(),
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      sentCount: result.count,
+      weeklyMeeting: updated.toObject(),
+      nextMeetingAt: meetingDate.toISOString(),
+    });
+  } catch (error) {
+    console.error('Error sending weekly meeting reminder now:', error);
+    res.status(500).json({ error: 'Failed to send weekly meeting reminder' });
+  }
+});
+
+// Automatic 1-day-before interview reminder scheduler (runs every 15 minutes)
+const REMINDER_POLL_INTERVAL_MS = 15 * 60 * 1000;
+let reminderTimerStarted = false;
+
+function startInterviewReminderScheduler() {
+  if (reminderTimerStarted) return;
+  reminderTimerStarted = true;
+
+  const runCheck = async () => {
+    if (mongoose.connection.readyState !== 1) return;
+    try {
+      await processDueInterviewReminders(Application);
+      await processDueWeeklyMeetingReminder(WeeklyMeetingConfig, getWeeklyMeetingRecipients);
+    } catch (err) {
+      console.error('[Recruitment Mailer] Reminder check error:', err.message);
+    }
+  };
+
+  // Run once shortly after startup, then every 15 minutes
+  setTimeout(() => void runCheck(), 10 * 1000);
+  setInterval(() => void runCheck(), REMINDER_POLL_INTERVAL_MS);
+  console.log(
+    `[Recruitment Mailer] Reminder scheduler active (every 15 min) | SMTP configured: ${isMailerConfigured()}`
+  );
+}
+
 // Start Server
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Backend Server running on port ${PORT}`);
 });
-connectDB().catch((err) => {
-  console.warn('MongoDB connection warning (Markdown blogs still active):', err.message);
-});
+connectDB()
+  .then(() => {
+    startInterviewReminderScheduler();
+  })
+  .catch((err) => {
+    console.warn('MongoDB connection warning (Markdown blogs still active):', err.message);
+  });

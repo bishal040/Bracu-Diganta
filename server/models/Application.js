@@ -43,7 +43,34 @@ const applicationSchema = new mongoose.Schema({
   },
 
   // Recruitment Pipeline Status
-  status: { type: String, enum: ['applied', 'shortlisted', 'selected', 'rejected'], default: 'applied' },
+  status: {
+    type: String,
+    enum: ['applied', 'shortlisted', 'interview', 'selected', 'rejected'],
+    default: 'applied'
+  },
+
+  // Interview Scheduling & Automated Emails
+  interviewScheduledAt: { type: Date, default: null },
+  interviewLocation: { type: String, default: '12B 16L' },
+  interviewInviteSent: { type: Boolean, default: false },
+  interviewInviteSentAt: { type: Date, default: null },
+  interviewInviteError: { type: String, default: '' },
+  interviewReminderSent: { type: Boolean, default: false },
+  interviewReminderSentAt: { type: Date, default: null },
+  interviewReminderError: { type: String, default: '' },
+  shortlistEmailSent: { type: Boolean, default: false },
+  shortlistEmailSentAt: { type: Date, default: null },
+  shortlistEmailError: { type: String, default: '' },
+
+  // Interview & Task Tracking
+  interviewAttended: { type: Boolean, default: false },
+  interviewAttendedAt: { type: Date, default: null },
+  taskAssigned: { type: Boolean, default: false },
+  taskAssignedAt: { type: Date, default: null },
+  taskCompleted: { type: Boolean, default: false },
+  taskCompletedAt: { type: Date, default: null },
+  taskDetails: { type: String, default: '' },
+  taskDeadline: { type: String, default: '' },
 
   createdAt: { type: Date, default: Date.now }
 });
