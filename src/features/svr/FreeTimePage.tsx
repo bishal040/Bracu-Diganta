@@ -19,7 +19,7 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
   Users,
@@ -31,6 +31,8 @@ import {
   ShieldCheck,
   ClipboardList,
   Megaphone,
+  Menu,
+  ArrowLeft,
 } from 'lucide-react';
 import { svrAuth, svrProvider } from './firebase';
 import { auth as digantaAuth } from '../../config/firebase';
@@ -478,6 +480,8 @@ export function FreeTimePage() {
   const [verifyingAccess, setVerifyingAccess] = useState(false);
   const [authError, setAuthError] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
   const [schedulesData, setSchedulesData] = useState<Section[]>(() => schedulesCache || []);
   const [allUsers, setAllUsers] = useState<Person[]>([]);
@@ -1012,7 +1016,14 @@ export function FreeTimePage() {
 
   if (!user || !portalAuthorized) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#eef2f5] px-4 pb-8 pt-20 font-aeonik text-slate-900">
+      <div className="relative grid min-h-screen place-items-center bg-slate-50 px-4 py-12 font-aeonik text-slate-900">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="absolute left-5 top-5 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 font-mono text-xs font-bold uppercase tracking-wider text-slate-600 shadow-sm transition hover:bg-slate-100 hover:text-slate-900"
+        >
+          <ArrowLeft className="size-3.5" /> Back to Website
+        </button>
         <Landing onLogin={() => void login()} loggingIn={loggingIn} authError={authError} />
       </div>
     );
@@ -1040,9 +1051,22 @@ export function FreeTimePage() {
     { id: 'setup', label: 'People', Icon: Users },
   ];
 
-  const portalNavTabs: { id: PortalTab; label: string; Icon: typeof Calendar }[] = [
-    { id: 'routine', label: 'Routine & Free Time', Icon: Calendar },
+  const workspaceTabs: {
+    id: PortalTab;
+    label: string;
+    Icon: typeof Calendar;
+    badge?: string;
+  }[] = [
+    {
+      id: 'routine',
+      label: 'Routine & Free Time',
+      Icon: Calendar,
+      badge: `${myCourses.length}`,
+    },
     { id: 'announcements', label: 'Announcements', Icon: Megaphone },
+  ];
+
+  const adminTabs: { id: PortalTab; label: string; Icon: typeof Calendar }[] = [
     ...(isAdmin
       ? [
           { id: 'applications' as const, label: 'Recruitment', Icon: ClipboardList },
@@ -1052,86 +1076,238 @@ export function FreeTimePage() {
     ...(isSuperAdmin ? [{ id: 'roles' as const, label: 'Roles & Access', Icon: ShieldCheck }] : []),
   ];
 
+  const sectionMeta: Record<PortalTab, { title: string; subtitle: string }> = {
+    routine: {
+      title: 'Routine & Free Time',
+      subtitle: 'Compare class schedules and find the best open meeting slots.',
+    },
+    announcements: {
+      title: 'Announcements & Weekly Meeting',
+      subtitle: 'Team updates, member email broadcasts, and recurring meeting reminders.',
+    },
+    applications: {
+      title: 'Recruitment Pipeline',
+      subtitle: 'Review applications, schedule interviews, and track candidate tasks.',
+    },
+    blogs: {
+      title: 'Blog Manager (.MD)',
+      subtitle: 'Create, edit, and publish Markdown engineering blog posts.',
+    },
+    roles: {
+      title: 'Roles & Access Control',
+      subtitle: 'Manage authorized BRACU Diganta portal members and permissions.',
+    },
+  };
+
+  const currentMeta = sectionMeta[activePortalTab];
   const isRoutineTab = activePortalTab === 'routine';
 
-  return (
-    <div
-      className={`min-h-screen overflow-x-clip bg-white px-4 pt-20 font-aeonik text-[15px] leading-normal text-slate-900 antialiased sm:px-6 sm:pt-24 lg:px-8 ${
-        isRoutineTab ? 'pb-4 lg:pb-2' : 'pb-12'
-      }`}
-    >
-      <div
-        className={`w-full ${
-          isRoutineTab
-            ? 'lg:grid lg:h-[calc(100dvh-6.5rem)] lg:min-h-[580px] lg:grid-cols-[320px_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[360px_minmax(0,1fr)]'
-            : 'mx-auto max-w-[1600px]'
-        }`}
-      >
-        {/* ---------- Top App Bar ---------- */}
-        <header
-          className={`flex flex-col gap-3 border-b border-slate-200 pb-3 ${
-            isRoutineTab ? 'lg:col-span-2' : ''
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <p className="truncate font-orbitron text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                BRACU Diganta Portal
-              </p>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${roleInfo.badgeClass}`}
-                title={roleInfo.description}
-              >
-                {roleResolved ? roleInfo.shortLabel : '...'}
-              </span>
-              {isRoutineTab && (
-                <div className="hidden items-center gap-2 font-mono text-xs text-slate-500 xl:flex">
-                  <span className="inline-flex items-center gap-1 text-emerald-700">
-                    <Users className="size-3.5" /> {people.length}/{sortedUsers.length} active
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <BookOpen className="size-3.5" /> {myCourses.length} courses
-                  </span>
-                </div>
-              )}
-            </div>
+  const handleSelectPortalTab = (tab: PortalTab) => {
+    setPortalTab(tab);
+    setMobileSidebarOpen(false);
+  };
 
-            <div className="no-scrollbar order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 lg:order-2 lg:w-auto">
-              {portalNavTabs.map(({ id, label, Icon }) => {
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col bg-white">
+      {/* Brand Header */}
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-5">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="flex items-center gap-2.5 text-left transition hover:opacity-80"
+        >
+          <img
+            src={`${import.meta.env.BASE_URL}Diganta%20Logo.png`}
+            alt="BRACU Diganta"
+            className="h-8 w-auto object-contain"
+          />
+          <div className="leading-tight">
+            <p className="font-orbitron text-xs font-bold tracking-wider text-slate-900">DIGANTA</p>
+            <p className="font-mono text-[10px] uppercase tracking-widest text-slate-400">Portal</p>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileSidebarOpen(false)}
+          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden"
+          aria-label="Close navigation"
+        >
+          <X className="size-5" />
+        </button>
+      </div>
+
+      {/* Navigation Links */}
+      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+        <div>
+          <p className="mb-2 px-3 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+            Workspace
+          </p>
+          <div className="space-y-1">
+            {workspaceTabs.map(({ id, label, Icon, badge }) => {
+              const active = activePortalTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleSelectPortalTab(id)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${focusRing} ${
+                    active
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon className={`size-4 shrink-0 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {badge !== undefined && (
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                        active ? 'bg-white/15 text-slate-200' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {adminTabs.length > 0 && (
+          <div>
+            <p className="mb-2 px-3 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+              Administration
+            </p>
+            <div className="space-y-1">
+              {adminTabs.map(({ id, label, Icon }) => {
                 const active = activePortalTab === id;
                 return (
                   <button
                     key={id}
-                    onClick={() => setPortalTab(id)}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs font-bold transition ${focusRing} ${
+                    type="button"
+                    onClick={() => handleSelectPortalTab(id)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${focusRing} ${
                       active
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                     }`}
                   >
-                    <Icon className="size-3.5" />
-                    <span>{label}</span>
+                    <Icon className={`size-4 shrink-0 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
+                    <span className="truncate">{label}</span>
                   </button>
                 );
               })}
             </div>
+          </div>
+        )}
+      </nav>
 
-            <div className="order-2 flex min-w-0 shrink-0 items-center gap-2.5 lg:order-3">
-              <Avatar person={{ name: user.displayName, photo: user.photoURL }} size={28} />
-              <span className="hidden max-w-[16ch] truncate text-sm font-medium text-slate-600 sm:inline">
-                {user.displayName}
-              </span>
-              <button className={`${btnGhost} ${focusRing}`} onClick={() => void handleSignOut()}>
-                <LogOut className="size-3.5 text-slate-500" />
-                <span>Log out</span>
-              </button>
+      {/* Sidebar Bottom: User Profile + Actions */}
+      <div className="shrink-0 space-y-2.5 border-t border-slate-200 p-3.5">
+        <div className="flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2.5">
+          <Avatar person={{ name: user.displayName, photo: user.photoURL }} size={34} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold text-slate-900">
+              {user.displayName || user.email}
+            </p>
+            <span
+              className={`mt-0.5 inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider ${roleInfo.badgeClass}`}
+              title={roleInfo.description}
+            >
+              {roleResolved ? roleInfo.shortLabel : '...'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          >
+            <ArrowLeft className="size-3" /> Website
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+          >
+            <LogOut className="size-3" /> Log out
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 font-aeonik text-[15px] leading-normal text-slate-900 antialiased">
+      {/* Desktop Fixed Left Sidebar */}
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col border-r border-slate-200 shadow-2xl">
+            {renderSidebarContent()}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Column */}
+      <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
+        {/* Clean Sticky Top Workspace Bar */}
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="size-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate font-orbitron text-sm font-bold tracking-tight text-slate-900 sm:text-base">
+                {currentMeta.title}
+              </h1>
+              <p className="hidden truncate text-xs text-slate-500 sm:block">
+                {currentMeta.subtitle}
+              </p>
             </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {isRoutineTab && (
+              <>
+                <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-[11px] font-bold text-emerald-700 sm:inline-flex">
+                  <Users className="size-3.5" /> {people.length}/{sortedUsers.length} active
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-[11px] font-bold text-slate-600">
+                  <BookOpen className="size-3.5 text-slate-400" /> {myCourses.length} courses
+                </span>
+              </>
+            )}
           </div>
         </header>
 
+        {/* Main Workspace Body */}
+        <div
+          className={`flex-1 ${
+            isRoutineTab
+              ? 'p-3 sm:p-5 lg:p-6'
+              : 'mx-auto w-full max-w-[1440px] p-4 sm:p-6 lg:p-8'
+          }`}
+        >
         {activePortalTab === 'announcements' ? (
-          <div className="py-6">
+          <div>
             <Suspense
               fallback={
                 <div className="py-16 text-center font-mono text-sm text-slate-500">
@@ -1147,7 +1323,7 @@ export function FreeTimePage() {
             </Suspense>
           </div>
         ) : activePortalTab === 'applications' && isAdmin ? (
-          <div className="py-6">
+          <div>
             <Suspense
               fallback={
                 <div className="py-16 text-center font-mono text-sm text-slate-500">
@@ -1159,7 +1335,7 @@ export function FreeTimePage() {
             </Suspense>
           </div>
         ) : activePortalTab === 'blogs' && isAdmin ? (
-          <div className="py-6">
+          <div>
             <Suspense
               fallback={
                 <div className="py-16 text-center font-mono text-sm text-slate-500">
@@ -1171,7 +1347,7 @@ export function FreeTimePage() {
             </Suspense>
           </div>
         ) : activePortalTab === 'roles' && isSuperAdmin ? (
-          <div className="py-6">
+          <div>
             <Suspense
               fallback={
                 <div className="py-16 text-center font-mono text-sm text-slate-500">
@@ -1183,7 +1359,7 @@ export function FreeTimePage() {
             </Suspense>
           </div>
         ) : (
-          <>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 lg:grid lg:h-[calc(100dvh-7rem)] lg:min-h-[560px] lg:grid-cols-[310px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[340px_minmax(0,1fr)]">
 
         {/* ---------- Mobile / tablet view switcher ---------- */}
         <div className="border-b border-slate-200 py-2.5 lg:hidden">
@@ -1654,8 +1830,9 @@ export function FreeTimePage() {
             </>
           )}
         </div>
-          </>
+          </div>
         )}
+        </div>
       </div>
 
       {toast && (

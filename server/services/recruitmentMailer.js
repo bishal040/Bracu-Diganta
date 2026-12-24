@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
 
 const BD_TIMEZONE = 'Asia/Dhaka';
@@ -36,22 +39,15 @@ export function calculateNextInterviewDate(appliedAt = new Date()) {
   }).formatToParts(baseDate);
 
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  const year = Number(map.year);
-  const month = Number(map.month);
-  const day = Number(map.day);
-  const weekday = map.weekday;
-
-  const daysToAdd = DAYS_TO_TARGET_THURSDAY[weekday] ?? 7;
+  const daysToAdd = DAYS_TO_TARGET_THURSDAY[map.weekday] ?? 7;
 
   return new Date(
     Date.UTC(
-      year,
-      month - 1,
-      day + daysToAdd,
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day) + daysToAdd,
       DEFAULT_INTERVIEW_HOUR_BD - BD_UTC_OFFSET_HOURS,
-      DEFAULT_INTERVIEW_MINUTE_BD,
-      0,
-      0
+      DEFAULT_INTERVIEW_MINUTE_BD
     )
   );
 }
@@ -77,285 +73,101 @@ export function formatInterviewTimeBD(date) {
   }).format(d);
 }
 
-export function getRecipientEmails(application) {
-  const raw = [application?.universityEmail, application?.personalEmail];
-  const unique = new Set();
-  for (const email of raw) {
-    const clean = String(email || '').trim().toLowerCase();
-    if (clean && clean.includes('@')) {
-      unique.add(clean);
-    }
-  }
-  return Array.from(unique);
+function cleanEmails(list) {
+  return Array.from(
+    new Set(
+      (list || [])
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter((e) => e.includes('@'))
+    )
+  );
 }
+
+export function getRecipientEmails(application) {
+  return cleanEmails([application?.universityEmail, application?.personalEmail]);
+}
+
+// ============================================================================
+// TRANSPORT
+// ============================================================================
+
+const NOT_CONFIGURED = 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)';
 
 let cachedTransporter = null;
 let cachedConfigKey = '';
 
+function getCredentials() {
+  return {
+    user: (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim(),
+    pass: (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').trim(),
+  };
+}
+
 export function isMailerConfigured() {
-  const user = (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').trim();
+  const { user, pass } = getCredentials();
   return Boolean(user && pass);
 }
 
 function getTransporter() {
-  const user = (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').trim();
+  const { user, pass } = getCredentials();
+  if (!user || !pass) return null;
+
   const host = (process.env.SMTP_HOST || '').trim();
   const port = Number(process.env.SMTP_PORT || 587);
   const secure = process.env.SMTP_SECURE === 'true' || port === 465;
 
-  if (!user || !pass) return null;
-
   const configKey = `${host}|${port}|${secure}|${user}`;
-  if (cachedTransporter && cachedConfigKey === configKey) {
-    return cachedTransporter;
-  }
+  if (cachedTransporter && cachedConfigKey === configKey) return cachedTransporter;
 
-  cachedTransporter = host
-    ? nodemailer.createTransport({
-        host,
-        port,
-        secure,
-        auth: { user, pass },
-      })
-    : nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user, pass },
-      });
-
+  cachedTransporter = nodemailer.createTransport(
+    host ? { host, port, secure, auth: { user, pass } } : { service: 'gmail', auth: { user, pass } }
+  );
   cachedConfigKey = configKey;
   return cachedTransporter;
 }
 
-function getFromAddress() {
-  const user = (process.env.SMTP_USER || process.env.GMAIL_USER || 'bracudiganta@gmail.com').trim();
-  const fromName = (process.env.SMTP_FROM_NAME || 'BRACU Diganta Recruitment').trim();
-  return `"${fromName}" <${user}>`;
+function getSenderEmail() {
+  return getCredentials().user || 'bracudiganta@gmail.com';
 }
 
-function buildEmailHtml({ title, preheader, greeting, intro, dateStr, timeStr, location, preference, footerNote }) {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${title}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <span style="display:none;max-height:0;overflow:hidden;opacity:0;">${preheader}</span>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
-          <tr>
-            <td style="background-color:#0f172a;padding:28px 32px;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#38bdf8;font-weight:700;">BRACU DIGANTA</p>
-              <h1 style="margin:8px 0 0;font-size:22px;line-height:1.3;color:#ffffff;font-weight:700;">${title}</h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;">
-              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#1e293b;">${greeting}</p>
-              <p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#334155;">${intro}</p>
-
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
-                <tr>
-                  <td style="padding:18px 20px;">
-                    <p style="margin:0 0 10px;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#64748b;font-weight:700;">Interview Details</p>
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;color:#0f172a;">
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;width:110px;font-weight:600;">Date</td>
-                        <td style="padding:6px 0;font-weight:700;">${dateStr}</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Time</td>
-                        <td style="padding:6px 0;font-weight:700;">${timeStr} (Bangladesh Time)</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Location</td>
-                        <td style="padding:6px 0;font-weight:700;">${location}</td>
-                      </tr>
-                      ${
-                        preference
-                          ? `<tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Applied For</td>
-                        <td style="padding:6px 0;font-weight:600;">${preference}</td>
-                      </tr>`
-                          : ''
-                      }
-                    </table>
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:#475569;">${footerNote}</p>
-              <p style="margin:20px 0 0;font-size:14px;line-height:1.6;color:#334155;">
-                Best regards,<br />
-                <strong>Team BRACU Diganta</strong>
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 32px;text-align:center;">
-              <p style="margin:0;font-size:12px;color:#94a3b8;">
-                This is an automated recruitment email from BRACU Diganta. If you have any questions, please reply to this email.
-              </p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+function getFromAddress(defaultName = 'BRACU Diganta Recruitment') {
+  const name = (process.env.SMTP_FROM_NAME || defaultName).trim();
+  return `"${name}" <${getSenderEmail()}>`;
 }
 
-export async function sendInterviewInviteEmail(application) {
-  const transporter = getTransporter();
-  if (!transporter) {
-    return {
-      sent: false,
-      error: 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)',
-    };
-  }
+// ============================================================================
+// SHARED EMAIL DESIGN
+// ============================================================================
 
-  const recipients = getRecipientEmails(application);
-  if (recipients.length === 0) {
-    return { sent: false, error: 'No valid recipient email address found' };
-  }
+const ASSET_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'email-assets');
 
-  const scheduledAt = application.interviewScheduledAt
-    ? new Date(application.interviewScheduledAt)
-    : calculateNextInterviewDate(application.createdAt || new Date());
-  const location = application.interviewLocation || DEFAULT_INTERVIEW_LOCATION;
-  const dateStr = formatInterviewDateBD(scheduledAt);
-  const timeStr = formatInterviewTimeBD(scheduledAt);
-  const preference = [application.firstPreference, application.firstPreferenceSubsection]
-    .filter(Boolean)
-    .join(' — ');
+const IMAGES = [
+  { filename: 'diganta-logo.png', cid: 'diganta-logo' },
+  { filename: 'lasset-logo.png', cid: 'lasset-logo' },
+  { filename: 'diganta-qr.png', cid: 'diganta-qr' },
+];
 
-  const subject = `BRACU Diganta Interview Invitation — ${dateStr} at ${timeStr}`;
-  const text = [
-    `Hello ${application.fullName},`,
-    '',
-    'Thank you for applying to BRACU Diganta! We have received your application and would like to invite you to your interview.',
-    '',
-    'Interview Details:',
-    `- Date: ${dateStr}`,
-    `- Time: ${timeStr} (Bangladesh Time)`,
-    `- Location: ${location}`,
-    preference ? `- Applied For: ${preference}` : '',
-    '',
-    'Please arrive at least 10 minutes before your scheduled time and bring your Student ID (and portfolio/projects if applicable). We will also send you a reminder one day before your interview.',
-    '',
-    'Best regards,',
-    'Team BRACU Diganta',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const html = buildEmailHtml({
-    title: 'Interview Invitation',
-    preheader: `Your BRACU Diganta interview is scheduled for ${dateStr} at ${timeStr} (${location}).`,
-    greeting: `Hello <strong>${application.fullName}</strong>,`,
-    intro:
-      'Thank you for applying to <strong>BRACU Diganta</strong>! We have received your application and have scheduled your interview. Please attend according to the details below:',
-    dateStr,
-    timeStr,
-    location,
-    preference,
-    footerNote:
-      'Please arrive at least 10 minutes early and bring your Student ID (plus any portfolio or project work you would like to share). You will also receive an automatic reminder email one day before your interview.',
-  });
-
-  try {
-    await transporter.sendMail({
-      from: getFromAddress(),
-      to: recipients.join(', '),
-      subject,
-      text,
-      html,
-    });
-    return { sent: true, recipients, scheduledAt };
-  } catch (error) {
-    console.error('Failed to send interview invite email:', error);
-    return { sent: false, error: error.message || 'SMTP send failed' };
-  }
+function getInlineImages() {
+  return IMAGES.map((img) => ({ ...img, path: path.join(ASSET_DIR, img.filename) })).filter((img) =>
+    fs.existsSync(img.path)
+  );
 }
 
-export async function sendInterviewReminderEmail(application) {
-  const transporter = getTransporter();
-  if (!transporter) {
-    return {
-      sent: false,
-      error: 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)',
-    };
-  }
+// Colours taken from the Diganta mission patch
+const NAVY = '#14213d';
+const CRIMSON = '#8c1c47';
+const BLUE = '#2b62ad';
+const INK = '#1f2937';
+const MUTED = '#667085';
+const LINE = '#e4e7ec';
+const FONT = "font-family:'Segoe UI',Helvetica,Arial,sans-serif;";
 
-  const recipients = getRecipientEmails(application);
-  if (recipients.length === 0) {
-    return { sent: false, error: 'No valid recipient email address found' };
-  }
-
-  const scheduledAt = application.interviewScheduledAt
-    ? new Date(application.interviewScheduledAt)
-    : calculateNextInterviewDate(application.createdAt || new Date());
-  const location = application.interviewLocation || DEFAULT_INTERVIEW_LOCATION;
-  const dateStr = formatInterviewDateBD(scheduledAt);
-  const timeStr = formatInterviewTimeBD(scheduledAt);
-  const preference = [application.firstPreference, application.firstPreferenceSubsection]
-    .filter(Boolean)
-    .join(' — ');
-
-  const subject = `Reminder: Your BRACU Diganta Interview is Tomorrow — ${dateStr} at ${timeStr}`;
-  const text = [
-    `Hello ${application.fullName},`,
-    '',
-    'This is a friendly reminder that your BRACU Diganta interview is scheduled for tomorrow.',
-    '',
-    'Interview Details:',
-    `- Date: ${dateStr}`,
-    `- Time: ${timeStr} (Bangladesh Time)`,
-    `- Location: ${location}`,
-    preference ? `- Applied For: ${preference}` : '',
-    '',
-    'Please arrive at least 10 minutes early with your Student ID. We look forward to meeting you!',
-    '',
-    'Best regards,',
-    'Team BRACU Diganta',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const html = buildEmailHtml({
-    title: 'Interview Reminder — Tomorrow!',
-    preheader: `Reminder: Your BRACU Diganta interview is tomorrow (${dateStr}) at ${timeStr} in ${location}.`,
-    greeting: `Hello <strong>${application.fullName}</strong>,`,
-    intro:
-      'This is a friendly reminder that your <strong>BRACU Diganta</strong> interview is scheduled for <strong>tomorrow</strong>. Here are your interview details:',
-    dateStr,
-    timeStr,
-    location,
-    preference,
-    footerNote:
-      'Please try to arrive 10 minutes before 5:00 PM with your Student ID. We look forward to seeing you there!',
-  });
-
-  try {
-    await transporter.sendMail({
-      from: getFromAddress(),
-      to: recipients.join(', '),
-      subject,
-      text,
-      html,
-    });
-    return { sent: true, recipients, scheduledAt };
-  } catch (error) {
-    console.error('Failed to send interview reminder email:', error);
-    return { sent: false, error: error.message || 'SMTP send failed' };
-  }
-}
+const CATEGORY_META = {
+  announcement: { label: 'Announcement', accent: BLUE },
+  update: { label: 'Team update', accent: '#0f766e' },
+  meeting: { label: 'Meeting notice', accent: '#5b3f99' },
+  urgent: { label: 'Urgent notice', accent: '#b42318' },
+};
 
 function escapeHtml(value) {
   return String(value || '')
@@ -366,126 +178,239 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-export async function sendShortlistTaskEmail(application) {
-  const transporter = getTransporter();
-  if (!transporter) {
-    return {
-      sent: false,
-      error: 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)',
-    };
-  }
+const multiline = (value) => escapeHtml(value).replace(/\r?\n/g, '<br />');
 
-  const recipients = getRecipientEmails(application);
-  if (recipients.length === 0) {
-    return { sent: false, error: 'No valid recipient email address found' };
-  }
+const paragraph = (html, style = '') =>
+  `<p style="margin:0 0 16px;font-size:15px;line-height:1.65;color:${INK};${style}">${html}</p>`;
 
-  const preference = [application.firstPreference, application.firstPreferenceSubsection]
-    .filter(Boolean)
-    .join(' — ');
-  const taskDetails = String(application.taskDetails || '').trim();
-  const taskDeadline = String(application.taskDeadline || '').trim();
+/** rows: [label, plainTextValue] or [label, value, linkUrl] */
+function detailsTable(rows) {
+  const cell = `border:1px solid ${LINE};padding:11px 14px;`;
+  const body = rows
+    .filter(([, value]) => value)
+    .map(([label, value, href]) => {
+      const safe = escapeHtml(value);
+      const content = href
+        ? `<a href="${escapeHtml(href)}" style="color:${BLUE};word-break:break-all;">${safe}</a>`
+        : safe;
+      return `<tr>
+<td valign="top" width="128" bgcolor="#f3f5f8" style="${cell}font-size:13px;color:${MUTED};">${label}</td>
+<td valign="top" style="${cell}font-size:14px;font-weight:600;color:${INK};">${content}</td>
+</tr>`;
+    })
+    .join('');
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:4px 0 22px;border-collapse:collapse;">${body}</table>`;
+}
 
-  const subject = `Congratulations! You've Been Shortlisted — BRACU Diganta Assigned Task`;
+function textPanel(heading, html) {
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-collapse:collapse;">
+<tr><td bgcolor="${NAVY}" style="padding:10px 14px;font-size:13px;font-weight:600;color:#ffffff;">${heading}</td></tr>
+<tr><td style="border:1px solid ${LINE};padding:16px 14px;font-size:14px;line-height:1.7;color:${INK};word-break:break-word;">${html}</td></tr></table>`;
+}
 
-  const text = [
-    `Hello ${application.fullName},`,
-    '',
-    'Congratulations! You have been shortlisted for the next stage of BRACU Diganta recruitment.',
-    preference ? `Team / Preference: ${preference}` : '',
-    '',
-    'Assigned Task:',
-    taskDetails || 'Your team lead will share any additional task materials with you shortly. Please reply to this email if you need clarification.',
-    taskDeadline ? `\nSubmission Deadline: ${taskDeadline}` : '',
-    '',
-    'Please complete and submit your assigned task on time. If you have any questions regarding the task, feel free to reply directly to this email.',
-    '',
-    'Best regards,',
-    'Team BRACU Diganta',
-  ]
-    .filter((line) => line !== null && line !== undefined)
-    .join('\n');
-
-  const taskHtml = taskDetails
-    ? escapeHtml(taskDetails).replace(/\r?\n/g, '<br />')
-    : 'Your team lead will share any additional task materials with you shortly. Please reply to this email if you have any questions.';
-
-  const html = `<!DOCTYPE html>
+/** title and preheader are plain text; body is trusted HTML built with the helpers above. */
+function renderEmail({ title, preheader, kicker, body, signoff = 'Best regards,', footer }) {
+  const now = new Date();
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shortlisted — Assigned Task</title>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(title)}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <span style="display:none;max-height:0;overflow:hidden;opacity:0;">Congratulations! You have been shortlisted for BRACU Diganta. View your assigned task inside.</span>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
-          <tr>
-            <td style="background-color:#0f172a;padding:28px 32px;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#fbbf24;font-weight:700;">BRACU DIGANTA • SHORTLISTED</p>
-              <h1 style="margin:8px 0 0;font-size:22px;line-height:1.3;color:#ffffff;font-weight:700;">You've Been Shortlisted!</h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;">
-              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#1e293b;">Hello <strong>${escapeHtml(application.fullName)}</strong>,</p>
-              <p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#334155;">
-                Congratulations! You have been <strong>shortlisted</strong> for the next stage of <strong>BRACU Diganta</strong> recruitment${preference ? ` for <strong>${escapeHtml(preference)}</strong>` : ''}. Below is your assigned task:
-              </p>
-
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fffbeb;border:1px solid #fde68a;border-radius:12px;">
-                <tr>
-                  <td style="padding:18px 20px;">
-                    <p style="margin:0 0 10px;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#b45309;font-weight:700;">Assigned Task</p>
-                    <p style="margin:0;font-size:14px;line-height:1.65;color:#1e293b;">${taskHtml}</p>
-                    ${
-                      taskDeadline
-                        ? `<p style="margin:14px 0 0;padding-top:12px;border-top:1px solid #fde68a;font-size:13px;color:#92400e;"><strong>Submission Deadline:</strong> ${escapeHtml(taskDeadline)}</p>`
-                        : ''
-                    }
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:#475569;">
-                Please complete and submit your task by the deadline. If you have any questions or need clarification, simply reply to this email.
-              </p>
-              <p style="margin:20px 0 0;font-size:14px;line-height:1.6;color:#334155;">
-                Best regards,<br />
-                <strong>Team BRACU Diganta</strong>
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 32px;text-align:center;">
-              <p style="margin:0;font-size:12px;color:#94a3b8;">
-                This is an automated recruitment email from BRACU Diganta.
-              </p>
-            </td>
-          </tr>
-        </table>
+<body style="margin:0;padding:0;background:#eef1f5;${FONT}">
+<span style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(preheader)}</span>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef1f5;">
+<tr><td align="center" style="padding:28px 12px;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid ${LINE};${FONT}">
+  <tr><td height="6" bgcolor="${NAVY}" style="font-size:0;line-height:0;">&nbsp;</td></tr>
+  <tr><td style="padding:24px 36px 0;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-bottom:2px solid ${NAVY};"><tr>
+      <td width="84" valign="middle" style="padding-bottom:16px;"><img src="cid:diganta-logo" width="84" alt="BRACU Diganta" style="display:block;border:0;" /></td>
+      <td valign="middle" style="padding:0 12px 16px 14px;font-size:21px;font-weight:700;color:${NAVY};">BRACU Diganta</td>
+      <td valign="middle" align="right" style="padding-bottom:16px;font-size:12px;color:${MUTED};white-space:nowrap;">${formatInterviewDateBD(now)}</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding:26px 36px 10px;">
+    ${kicker ? `<p style="margin:0 0 6px;font-size:15px;font-weight:700;letter-spacing:0.2px;color:${kicker.color};">${kicker.text}</p>` : ''}
+    <h1 style="margin:0 0 22px;font-size:22px;line-height:1.35;color:${NAVY};">${escapeHtml(title)}</h1>
+    ${body}
+    ${paragraph(`${signoff}<br /><br /><strong>Team BRACU Diganta</strong>`, 'margin-top:8px;')}
+  </td></tr>
+  <tr><td style="padding:0 36px 24px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid ${LINE};"><tr>
+      <td width="80" valign="middle" style="padding-top:18px;"><img src="cid:lasset-logo" width="80" alt="LASSET" style="display:block;border:0;" /></td>
+      <td valign="middle" style="padding:18px 14px 0;font-size:12px;line-height:1.7;color:${MUTED};">${footer}<br />
+        <a href="mailto:${escapeHtml(getSenderEmail())}" style="color:${BLUE};">${escapeHtml(getSenderEmail())}</a>
       </td>
-    </tr>
-  </table>
+      <td width="76" align="right" valign="middle" style="padding-top:18px;"><img src="cid:diganta-qr" width="76" alt="Diganta QR code" style="display:block;border:0;" /></td>
+    </tr></table>
+  </td></tr>
+</table>
+</td></tr>
+</table>
 </body>
 </html>`;
+}
 
+// Removes null/false entries but keeps intentional blank lines
+const toText = (lines) =>
+  lines
+    .filter((l) => typeof l === 'string')
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+
+async function deliver(label, message) {
+  const transporter = getTransporter();
+  if (!transporter) return { sent: false, error: NOT_CONFIGURED };
   try {
-    await transporter.sendMail({
-      from: getFromAddress(),
-      to: recipients.join(', '),
-      subject,
-      text,
-      html,
-    });
-    return { sent: true, recipients };
+    await transporter.sendMail({ ...message, attachments: getInlineImages() });
+    return { sent: true };
   } catch (error) {
-    console.error('Failed to send shortlist task email:', error);
+    console.error(`Failed to send ${label}:`, error);
     return { sent: false, error: error.message || 'SMTP send failed' };
   }
+}
+
+// ============================================================================
+// RECRUITMENT EMAILS
+// ============================================================================
+
+const preferenceOf = (a) =>
+  [a.firstPreference, a.firstPreferenceSubsection].filter(Boolean).join(' / ');
+
+async function sendInterviewEmail(application, isReminder) {
+  if (!getTransporter()) return { sent: false, error: NOT_CONFIGURED };
+
+  const recipients = getRecipientEmails(application);
+  if (recipients.length === 0) return { sent: false, error: 'No valid recipient email address found' };
+
+  const scheduledAt = application.interviewScheduledAt
+    ? new Date(application.interviewScheduledAt)
+    : calculateNextInterviewDate(application.createdAt || new Date());
+  const location = application.interviewLocation || DEFAULT_INTERVIEW_LOCATION;
+  const dateStr = formatInterviewDateBD(scheduledAt);
+  const timeStr = formatInterviewTimeBD(scheduledAt);
+  const preference = preferenceOf(application);
+
+  // A reminder can go out on the interview day itself, so don't always say "tomorrow"
+  const day =
+    formatInterviewDateBD(new Date()) === dateStr ? 'today' : 'tomorrow';
+
+  const title = isReminder ? `Your interview is ${day}` : 'Interview invitation';
+  const intro = isReminder
+    ? `This is a reminder that your BRACU Diganta interview is scheduled for ${day}.`
+    : 'Thank you for applying to BRACU Diganta. We have received your application and scheduled your interview.';
+  const closing = isReminder
+    ? 'Please arrive at least 10 minutes early and bring your Student ID. We look forward to meeting you.'
+    : 'Please arrive at least 10 minutes early and bring your Student ID, along with any portfolio or project work you would like to share. We will send you a reminder before the interview.';
+
+  const result = await deliver(isReminder ? 'interview reminder email' : 'interview invite email', {
+    from: getFromAddress(),
+    to: recipients.join(', '),
+    subject: isReminder
+      ? `Reminder: Your BRACU Diganta interview is ${day}, ${dateStr} at ${timeStr}`
+      : `BRACU Diganta interview invitation: ${dateStr} at ${timeStr}`,
+    text: toText([
+      `Dear ${application.fullName},`,
+      '',
+      intro,
+      '',
+      `Date: ${dateStr}`,
+      `Time: ${timeStr} (Bangladesh Time)`,
+      `Venue: ${location}`,
+      preference ? `Applied for: ${preference}` : null,
+      '',
+      closing,
+      '',
+      'Best regards,',
+      'Team BRACU Diganta',
+    ]),
+    html: renderEmail({
+      title,
+      preheader: `${dateStr} at ${timeStr}, ${location}`,
+      body:
+        paragraph(`Dear <strong>${escapeHtml(application.fullName)}</strong>,`) +
+        paragraph(intro) +
+        detailsTable(
+          [
+            ['Date', dateStr],
+            ['Time', `${timeStr} (Bangladesh Time)`],
+            ['Venue', location],
+            ['Applied for', preference],
+          ]
+        ) +
+        paragraph(closing),
+      footer: 'Recruitment team. Reply to this email with any questions.',
+    }),
+  });
+
+  return result.sent ? { sent: true, recipients, scheduledAt } : result;
+}
+
+export async function sendInterviewInviteEmail(application) {
+  return sendInterviewEmail(application, false);
+}
+
+export async function sendInterviewReminderEmail(application) {
+  return sendInterviewEmail(application, true);
+}
+
+export async function sendShortlistTaskEmail(application) {
+  if (!getTransporter()) return { sent: false, error: NOT_CONFIGURED };
+
+  const recipients = getRecipientEmails(application);
+  if (recipients.length === 0) return { sent: false, error: 'No valid recipient email address found' };
+
+  const preference = preferenceOf(application);
+  const taskDetails = String(application.taskDetails || '').trim();
+  const deadline = String(application.taskDeadline || '').trim();
+  const task =
+    taskDetails ||
+    'Your team lead will share the task materials with you shortly. Please reply to this email if you need clarification.';
+  const closing = `Please submit your task ${deadline ? 'by the deadline' : 'on time'}. If you have any questions, reply directly to this email.`;
+
+  const result = await deliver('shortlist task email', {
+    from: getFromAddress(),
+    to: recipients.join(', '),
+    subject: "You've been shortlisted: your BRACU Diganta task",
+    text: toText([
+      `Dear ${application.fullName},`,
+      '',
+      'Congratulations! You have been shortlisted for the next stage of BRACU Diganta recruitment.',
+      preference ? `Team: ${preference}` : null,
+      '',
+      'Your task:',
+      task,
+      deadline ? `\nSubmission deadline: ${deadline}` : null,
+      '',
+      closing,
+      '',
+      'Best regards,',
+      'Team BRACU Diganta',
+    ]),
+    html: renderEmail({
+      title: "You've been shortlisted",
+      kicker: { text: 'Congratulations', color: CRIMSON },
+      preheader: 'Your assigned task for the next stage is inside.',
+      body:
+        paragraph(`Dear <strong>${escapeHtml(application.fullName)}</strong>,`) +
+        paragraph(
+          'We are pleased to let you know that you have been shortlisted for the next stage of BRACU Diganta recruitment.'
+        ) +
+        detailsTable(
+          [
+            ['Team', preference],
+            ['Deadline', deadline],
+          ]
+        ) +
+        textPanel('Your task', multiline(task)) +
+        paragraph(closing),
+      footer: 'Recruitment team. Reply to this email with any questions.',
+    }),
+  });
+
+  return result.sent ? { sent: true, recipients } : result;
 }
 
 /**
@@ -524,9 +449,7 @@ export async function processDueInterviewReminders(ApplicationModel) {
       sent += 1;
     } else {
       await ApplicationModel.findByIdAndUpdate(app._id, {
-        $set: {
-          interviewReminderError: result.error || 'Reminder send failed',
-        },
+        $set: { interviewReminderError: result.error || 'Reminder send failed' },
       });
       failed += 1;
     }
@@ -545,22 +468,7 @@ export async function processDueInterviewReminders(ApplicationModel) {
 // PORTAL ANNOUNCEMENTS & WEEKLY MEETING REMINDER EMAILS
 // ============================================================================
 
-const WEEKDAY_INDEX = {
-  Sun: 0,
-  Mon: 1,
-  Tue: 2,
-  Wed: 3,
-  Thu: 4,
-  Fri: 5,
-  Sat: 6,
-};
-
-const CATEGORY_META = {
-  announcement: { label: 'ANNOUNCEMENT', accent: '#38bdf8', badgeBg: '#eff6ff', badgeColor: '#1d4ed8' },
-  update: { label: 'TEAM UPDATE', accent: '#34d399', badgeBg: '#ecfdf5', badgeColor: '#047857' },
-  meeting: { label: 'MEETING NOTICE', accent: '#a78bfa', badgeBg: '#f5f3ff', badgeColor: '#6d28d9' },
-  urgent: { label: 'URGENT NOTICE', accent: '#fb7185', badgeBg: '#fff1f2', badgeColor: '#be123c' },
-};
+const WEEKDAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 export function getNextWeeklyMeetingOccurrence(config, now = new Date()) {
   const baseDate = now instanceof Date ? now : new Date(now);
@@ -583,281 +491,120 @@ export function getNextWeeklyMeetingOccurrence(config, now = new Date()) {
   const hour = Number.isFinite(Number(rawH)) ? Number(rawH) : 17;
   const minute = Number.isFinite(Number(rawM)) ? Number(rawM) : 0;
 
-  let daysUntil = (targetWeekday - currentWeekday + 7) % 7;
-  let meetingDate = new Date(
-    Date.UTC(year, month - 1, day + daysUntil, hour - BD_UTC_OFFSET_HOURS, minute, 0, 0)
-  );
+  const at = (days) =>
+    new Date(Date.UTC(year, month - 1, day + days, hour - BD_UTC_OFFSET_HOURS, minute));
 
-  if (meetingDate.getTime() <= baseDate.getTime()) {
-    daysUntil += 7;
-    meetingDate = new Date(
-      Date.UTC(year, month - 1, day + daysUntil, hour - BD_UTC_OFFSET_HOURS, minute, 0, 0)
-    );
-  }
+  const daysUntil = (targetWeekday - currentWeekday + 7) % 7;
+  let meetingDate = at(daysUntil);
+  if (meetingDate.getTime() <= baseDate.getTime()) meetingDate = at(daysUntil + 7);
 
-  const keyParts = new Intl.DateTimeFormat('en-CA', {
+  const occurrenceKey = new Intl.DateTimeFormat('en-CA', {
     timeZone: BD_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).format(meetingDate);
 
-  return {
-    meetingDate,
-    occurrenceKey: keyParts, // YYYY-MM-DD in Asia/Dhaka
-  };
+  return { meetingDate, occurrenceKey }; // YYYY-MM-DD in Asia/Dhaka
 }
 
 export async function sendAnnouncementEmail({ announcement, recipients, isUpdate = false }) {
-  const transporter = getTransporter();
-  if (!transporter) {
-    return {
-      sent: false,
-      count: 0,
-      error: 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)',
-    };
-  }
+  if (!getTransporter()) return { sent: false, count: 0, error: NOT_CONFIGURED };
 
-  const cleanRecipients = Array.from(
-    new Set(
-      (recipients || [])
-        .map((e) => String(e || '').trim().toLowerCase())
-        .filter((e) => e && e.includes('@'))
-    )
-  );
-
-  if (cleanRecipients.length === 0) {
-    return { sent: false, count: 0, error: 'No member email addresses found' };
-  }
+  const bcc = cleanEmails(recipients);
+  if (bcc.length === 0) return { sent: false, count: 0, error: 'No member email addresses found' };
 
   const meta = CATEGORY_META[announcement.category] || CATEGORY_META.announcement;
-  const prefix = isUpdate ? '[Updated] ' : '';
-  const subject = `${prefix}[BRACU Diganta ${meta.label}] ${announcement.title}`;
-  const authorLine = announcement.authorName || announcement.authorEmail || 'BRACU Diganta Admin';
-  const contentHtml = escapeHtml(announcement.content).replace(/\r?\n/g, '<br />');
+  const label = isUpdate ? `${meta.label} (updated)` : meta.label;
+  const author = announcement.authorName || announcement.authorEmail || 'BRACU Diganta Admin';
 
-  const text = [
-    `BRACU DIGANTA — ${meta.label}`,
-    '',
-    announcement.title,
-    '='.repeat(Math.min(announcement.title.length, 60)),
-    '',
-    announcement.content,
-    '',
-    `Posted by: ${authorLine}`,
-    '',
-    '— BRACU Diganta Portal',
-  ].join('\n');
+  const result = await deliver('announcement email', {
+    from: `"BRACU Diganta Portal" <${getSenderEmail()}>`,
+    to: getSenderEmail(),
+    bcc,
+    subject: `${isUpdate ? '[Updated] ' : ''}[BRACU Diganta ${meta.label}] ${announcement.title}`,
+    text: toText([
+      `BRACU Diganta: ${label}`,
+      '',
+      announcement.title,
+      '',
+      announcement.content,
+      '',
+      `Posted by: ${author}`,
+    ]),
+    html: renderEmail({
+      title: announcement.title,
+      kicker: { text: label, color: meta.accent },
+      preheader: String(announcement.content || '').slice(0, 120),
+      body:
+        `<div style="margin-bottom:20px;font-size:15px;line-height:1.7;color:${INK};word-break:break-word;">${multiline(announcement.content)}</div>` +
+        detailsTable([['Posted by', author]]),
+      signoff: 'Regards,',
+      footer: 'You are receiving this as an authorized member of BRACU Diganta.',
+    }),
+  });
 
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(announcement.title)}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
-          <tr>
-            <td style="background-color:#0f172a;padding:26px 32px;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:${meta.accent};font-weight:700;">BRACU DIGANTA • ${meta.label}</p>
-              <h1 style="margin:8px 0 0;font-size:21px;line-height:1.35;color:#ffffff;font-weight:700;">${escapeHtml(announcement.title)}</h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;">
-              <div style="font-size:15px;line-height:1.7;color:#1e293b;">${contentHtml}</div>
-              <div style="margin-top:24px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
-                Posted by <strong style="color:#0f172a;">${escapeHtml(authorLine)}</strong> via BRACU Diganta Portal
-              </div>
-            </td>
-          </tr>
-          <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 32px;text-align:center;">
-              <p style="margin:0;font-size:12px;color:#94a3b8;">
-                You are receiving this because you are an authorized member of BRACU Diganta.
-              </p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-
-  const senderEmail = (process.env.SMTP_USER || process.env.GMAIL_USER || 'bracudiganta@gmail.com').trim();
-
-  try {
-    await transporter.sendMail({
-      from: `"BRACU Diganta Portal" <${senderEmail}>`,
-      to: senderEmail,
-      bcc: cleanRecipients,
-      subject,
-      text,
-      html,
-    });
-    return { sent: true, count: cleanRecipients.length };
-  } catch (error) {
-    console.error('Failed to send announcement email:', error);
-    return { sent: false, count: 0, error: error.message || 'SMTP send failed' };
-  }
+  return result.sent ? { sent: true, count: bcc.length } : { ...result, count: 0 };
 }
 
 export async function sendWeeklyMeetingReminderEmail({ config, meetingDate, recipients }) {
-  const transporter = getTransporter();
-  if (!transporter) {
-    return {
-      sent: false,
-      count: 0,
-      error: 'Email service not configured (missing SMTP_USER / SMTP_PASS in .env)',
-    };
-  }
+  if (!getTransporter()) return { sent: false, count: 0, error: NOT_CONFIGURED };
 
-  const cleanRecipients = Array.from(
-    new Set(
-      (recipients || [])
-        .map((e) => String(e || '').trim().toLowerCase())
-        .filter((e) => e && e.includes('@'))
-    )
-  );
-
-  if (cleanRecipients.length === 0) {
-    return { sent: false, count: 0, error: 'No member email addresses found' };
-  }
+  const bcc = cleanEmails(recipients);
+  if (bcc.length === 0) return { sent: false, count: 0, error: 'No member email addresses found' };
 
   const title = config?.title || 'BRACU Diganta Weekly Team Meeting';
   const location = config?.location || DEFAULT_INTERVIEW_LOCATION;
-  const meetingLink = String(config?.meetingLink || '').trim();
+  const link = String(config?.meetingLink || '').trim();
+  const href = /^https?:\/\//i.test(link) ? link : undefined;
   const agenda = String(config?.agenda || '').trim();
   const dateStr = formatInterviewDateBD(meetingDate);
   const timeStr = formatInterviewTimeBD(meetingDate);
+  const closing = 'Please be on time and come prepared with your sub-team updates.';
 
-  const subject = `Reminder: ${title} — ${dateStr} at ${timeStr}`;
+  const result = await deliver('weekly meeting reminder', {
+    from: `"BRACU Diganta Portal" <${getSenderEmail()}>`,
+    to: getSenderEmail(),
+    bcc,
+    subject: `Reminder: ${title}, ${dateStr} at ${timeStr}`,
+    text: toText([
+      'Dear team,',
+      '',
+      `This is your weekly reminder for: ${title}`,
+      '',
+      `Date: ${dateStr}`,
+      `Time: ${timeStr} (Bangladesh Time)`,
+      `Venue: ${location}`,
+      link ? `Meeting link: ${link}` : null,
+      agenda ? `\nAgenda:\n${agenda}` : null,
+      '',
+      closing,
+      '',
+      'Best regards,',
+      'Team BRACU Diganta',
+    ]),
+    html: renderEmail({
+      title,
+      kicker: { text: 'Weekly meeting reminder', color: CATEGORY_META.meeting.accent },
+      preheader: `${dateStr} at ${timeStr}, ${location}`,
+      body:
+        paragraph('Dear team,') +
+        paragraph('Here are the details for our upcoming weekly meeting.') +
+        detailsTable(
+          [
+            ['Date', dateStr],
+            ['Time', `${timeStr} (Bangladesh Time)`],
+            ['Venue', location],
+            ['Meeting link', link, href],
+          ]
+        ) +
+        (agenda ? textPanel('Agenda', multiline(agenda)) : '') +
+        paragraph(closing),
+      footer: 'Automated reminder from the BRACU Diganta Portal.',
+    }),
+  });
 
-  const text = [
-    'Hello Team BRACU Diganta,',
-    '',
-    `This is your weekly reminder for: ${title}`,
-    '',
-    'Meeting Details:',
-    `- Date: ${dateStr}`,
-    `- Time: ${timeStr} (Bangladesh Time)`,
-    `- Location: ${location}`,
-    meetingLink ? `- Meeting Link: ${meetingLink}` : '',
-    agenda ? `\nAgenda / Notes:\n${agenda}` : '',
-    '',
-    'Please be on time and come prepared with your sub-team updates.',
-    '',
-    'Best regards,',
-    'Team BRACU Diganta',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const agendaHtml = agenda ? escapeHtml(agenda).replace(/\r?\n/g, '<br />') : '';
-
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(title)}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
-          <tr>
-            <td style="background-color:#0f172a;padding:26px 32px;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#a78bfa;font-weight:700;">BRACU DIGANTA • WEEKLY MEETING REMINDER</p>
-              <h1 style="margin:8px 0 0;font-size:21px;line-height:1.35;color:#ffffff;font-weight:700;">${escapeHtml(title)}</h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;">
-              <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#334155;">
-                Hello Team, this is your reminder for our upcoming weekly meeting. Please join on time with your updates!
-              </p>
-
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
-                <tr>
-                  <td style="padding:18px 20px;">
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;color:#0f172a;">
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;width:110px;font-weight:600;">Date</td>
-                        <td style="padding:6px 0;font-weight:700;">${dateStr}</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Time</td>
-                        <td style="padding:6px 0;font-weight:700;">${timeStr} (Bangladesh Time)</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Location</td>
-                        <td style="padding:6px 0;font-weight:700;">${escapeHtml(location)}</td>
-                      </tr>
-                      ${
-                        meetingLink
-                          ? `<tr>
-                        <td style="padding:6px 0;color:#64748b;font-weight:600;">Link</td>
-                        <td style="padding:6px 0;"><a href="${escapeHtml(meetingLink)}" style="color:#2563eb;font-weight:600;word-break:break-all;">${escapeHtml(meetingLink)}</a></td>
-                      </tr>`
-                          : ''
-                      }
-                    </table>
-                  </td>
-                </tr>
-              </table>
-
-              ${
-                agendaHtml
-                  ? `<div style="margin-top:18px;background-color:#f5f3ff;border:1px solid #ddd6fe;border-radius:12px;padding:16px 18px;">
-                <p style="margin:0 0 6px;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#6d28d9;font-weight:700;">Agenda / Notes</p>
-                <p style="margin:0;font-size:14px;line-height:1.6;color:#1e293b;">${agendaHtml}</p>
-              </div>`
-                  : ''
-              }
-
-              <p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:#334155;">
-                See you there,<br />
-                <strong>Team BRACU Diganta</strong>
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 32px;text-align:center;">
-              <p style="margin:0;font-size:12px;color:#94a3b8;">
-                Automated weekly meeting reminder from BRACU Diganta Portal.
-              </p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-
-  const senderEmail = (process.env.SMTP_USER || process.env.GMAIL_USER || 'bracudiganta@gmail.com').trim();
-
-  try {
-    await transporter.sendMail({
-      from: `"BRACU Diganta Portal" <${senderEmail}>`,
-      to: senderEmail,
-      bcc: cleanRecipients,
-      subject,
-      text,
-      html,
-    });
-    return { sent: true, count: cleanRecipients.length, meetingDate };
-  } catch (error) {
-    console.error('Failed to send weekly meeting reminder:', error);
-    return { sent: false, count: 0, error: error.message || 'SMTP send failed' };
-  }
+  return result.sent ? { sent: true, count: bcc.length, meetingDate } : { ...result, count: 0 };
 }
 
 export async function processDueWeeklyMeetingReminder(WeeklyMeetingConfigModel, getRecipientsByAudience) {
@@ -878,9 +625,9 @@ export async function processDueWeeklyMeetingReminder(WeeklyMeetingConfigModel, 
   }
 
   const leadMs = (Number(config.reminderHoursBefore) || 24) * 60 * 60 * 1000;
-  const reminderWindowStart = meetingDate.getTime() - leadMs;
+  const windowStart = meetingDate.getTime() - leadMs;
 
-  if (now.getTime() < reminderWindowStart || now.getTime() >= meetingDate.getTime()) {
+  if (now.getTime() < windowStart || now.getTime() >= meetingDate.getTime()) {
     return { sent: false, skipped: true, reason: 'Outside reminder window', nextMeetingAt: meetingDate };
   }
 
@@ -896,14 +643,10 @@ export async function processDueWeeklyMeetingReminder(WeeklyMeetingConfigModel, 
         lastReminderError: '',
       },
     });
-    console.log(
-      `[Weekly Meeting Mailer] Sent reminder for ${occurrenceKey} to ${result.count} member(s).`
-    );
+    console.log(`[Weekly Meeting Mailer] Sent reminder for ${occurrenceKey} to ${result.count} member(s).`);
   } else {
     await WeeklyMeetingConfigModel.findByIdAndUpdate(config._id, {
-      $set: {
-        lastReminderError: result.error || 'Reminder send failed',
-      },
+      $set: { lastReminderError: result.error || 'Reminder send failed' },
     });
   }
 
